@@ -1,11 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { createNotionWorkSystem } from '../src/adapters/notion-work-system.js';
 import { PrecisionIntelligenceService } from '../src/application/precision-intelligence.js';
+import { WorkLinkService } from '../src/application/work-links.js';
+import { subjectTokens } from '../src/domain/correction-generalization.js';
 import { normalizeGraphMessage } from '../src/domain/mail-normalizer.js';
+import {
+  classifyMessage,
+  EVIDENCE_NORMALIZATION_VERSION,
+  PROJECT_REVIEW_REASONS,
+  reconcileStoredAiProjectDecision,
+  validateClassificationEvidence,
+} from '../src/domain/precision-classifier.js';
+import { parsePrecisionLlmResponse } from '../src/domain/precision-llm.js';
 import { SQLiteMailStore } from '../src/storage/sqlite-store.js';
 
 function graphMessage({
@@ -39,12 +51,117 @@ function graphMessage({
   });
 }
 
-function openStore(databasePath) {
+function openStore(databasePath, now = '2026-08-30T01:00:00.000Z') {
   return new SQLiteMailStore({
     databasePath,
     migrationsDir: resolve('migrations'),
-    now: () => '2026-08-30T01:00:00.000Z',
+    now: () => now,
   });
+}
+
+const syntheticAiMeta = {
+  provider: 'synthetic-ai',
+  model: 'synthetic-model',
+  promptVersion: 'synthetic-prompt-v1',
+  analyzedAt: '2026-08-30T00:30:00.000Z',
+};
+
+function seedAcceptedAi(store, service, mailbox, folder, item, confidence = 0.48) {
+  store.upsertNormalizedMessage({ mailboxId: mailbox.id, folderId: folder.id, message: item });
+  const message = store.getMessage(mailbox.id, item.graphId);
+  const raw = JSON.stringify({ messages: [{
+    id: message.id,
+    workState: 'waiting',
+    nextActor: 'external_party',
+    priority: 'high',
+    confidence,
+    evidence: item.subject,
+    rationale: 'Synthetic AI observation.',
+  }] });
+  const { accepted, rejected } = parsePrecisionLlmResponse(raw, [message]);
+  assert.deepEqual(rejected, []);
+  store.saveObservation(mailbox.id, message.id, {
+    ...syntheticAiMeta,
+    observationType: 'synthetic-raw-ai-response',
+    value: { raw },
+    createdAt: syntheticAiMeta.analyzedAt,
+  });
+  const result = service.acceptLlmObservations(mailbox.mailbox_key, accepted, syntheticAiMeta);
+  assert.equal(result.accepted.length, 1);
+  assert.deepEqual(result.skipped, []);
+  return accepted[0];
+}
+
+async function storedAiFixture(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'mail-precision-reconcile-'));
+  const databasePath = join(directory, 'mail.sqlite');
+  const fixture = {
+    reopen(now) {
+      this.store?.close();
+      this.store = openStore(databasePath, now);
+      this.service = new PrecisionIntelligenceService({ store: this.store, now: () => new Date(syntheticAiMeta.analyzedAt) });
+    },
+    addAi(fields, confidence) {
+      return seedAcceptedAi(this.store, this.service, this.mailbox, this.folder, graphMessage(fields), confidence);
+    },
+    read(id) {
+      return this.service.getClassification(this.mailbox.mailbox_key, id).classification;
+    },
+    reconcile(id) {
+      return this.service.reconcileStoredAiProject(this.mailbox.mailbox_key, id);
+    },
+    register(project) {
+      return this.service.createProject(this.mailbox.mailbox_key, project, { reclassify: false }).project;
+    },
+  };
+  fixture.reopen();
+  t.after(async () => {
+    fixture.store.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  fixture.mailbox = fixture.store.ensureMailbox({ key: 'synthetic@example.com', address: 'synthetic@example.com' });
+  fixture.folder = fixture.store.ensureFolder({ mailboxId: fixture.mailbox.id, graphId: 'inbox', displayName: 'Inbox' });
+  return fixture;
+}
+
+function frozenAiArtifacts(store) {
+  return {
+    observations: store.db.prepare('SELECT * FROM observations ORDER BY id').all(),
+    analysis: store.db.prepare('SELECT * FROM message_analysis ORDER BY id').all(),
+  };
+}
+
+function totalChanges(store) {
+  return store.db.prepare('SELECT total_changes() AS count').get().count;
+}
+
+function deepFreeze(value) {
+  if (value && typeof value === 'object') {
+    Object.values(value).forEach(deepFreeze);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+function replayInputs({ store, mailbox }, id) {
+  return deepFreeze({
+    message: store.getMessage(mailbox.id, id),
+    classification: store.getPrecisionClassification(mailbox.id, id),
+    projects: store.listProjects(mailbox.id, { includeArchived: true }),
+    correction: store.getPrecisionCorrection(mailbox.id, id),
+  });
+}
+
+function assertSameNonProjectFields(before, after) {
+  function nonProjectFields({ evidence, confidence, reviewReasons, ...rest }) {
+    for (const field of ['primaryProjectId', 'projectName', 'projectKey', 'projectResolution',
+      'projectCandidate', 'fingerprint', 'updatedAt', 'operational', 'reviewStatus']) delete rest[field];
+    const { project: _projectEvidence, ...otherEvidence } = evidence;
+    const { project: _projectConfidence, ...otherConfidence } = confidence;
+    return { ...rest, evidence: otherEvidence, confidence: otherConfidence,
+      reviewReasons: reviewReasons.filter((reason) => !PROJECT_REVIEW_REASONS.includes(reason)) };
+  }
+  assert.deepEqual(nonProjectFields(after), nonProjectFields(before));
 }
 
 function seed(store) {
@@ -160,6 +277,344 @@ test('explicit project registration is duplicate-safe and reclassifies exact ali
     aliases: ['선진 HCI'],
   }), /already belongs/i);
   assert.equal(service.listProjects('jm@example.com').length, 1);
+});
+
+test('selected stored AI reconciliation persists an exact registry link that default classification leaves unlinked', async (t) => {
+  const fixture = await storedAiFixture(t);
+  const { mailbox } = fixture;
+  const id = 'synthetic-atlas';
+  const exactText = 'Atlas\tRenewal';
+  fixture.addAi({
+    id,
+    subject: '[Sample Vendor] Follow-up',
+    body: `Please send the ${exactText} quote today.`,
+  });
+  const project = fixture.register({
+    name: 'Atlas Systems', projectKey: 'syn-atlas', aliases: ['Atlas Renewal'],
+  });
+  fixture.register({ name: 'Boreal Systems', projectKey: 'syn-boreal', aliases: ['Boreal Renewal'] });
+  const storedMessage = fixture.store.getMessage(mailbox.id, id);
+  const rules = classifyMessage(storedMessage, { projects: fixture.store.listProjects(mailbox.id) });
+  assert.equal(rules.primaryProjectId, project.id, 'real registry evidence resolves independently of AI');
+  assert.equal(rules.evidence.project.exactText, exactText);
+  assert.equal(fixture.service.classifyStored(mailbox.mailbox_key, { force: true }).changed, 0);
+
+  fixture.reopen('2026-08-30T02:00:00.000Z');
+  const before = fixture.read(id);
+  assert.equal(before.source, 'ai');
+  assert.equal(before.provider, syntheticAiMeta.provider);
+  assert.equal(before.model, syntheticAiMeta.model);
+  assert.equal(before.promptVersion, syntheticAiMeta.promptVersion);
+  assert.equal(before.analyzedAt, syntheticAiMeta.analyzedAt);
+  assert.equal(before.reviewStatus, 'review_required', 'low-confidence AI review is independent of the project');
+  assert.equal(before.primaryProjectId, null);
+  assert.equal(before.projectResolution, 'unassigned', 'default save and reopen still has no project');
+  const observations = frozenAiArtifacts(fixture.store);
+  assert.deepEqual(observations.observations.map((row) => [row.observation_type, row.review_status]), [
+    ['synthetic-raw-ai-response', 'candidate'], ['precision-classification', 'accepted'],
+  ]);
+  assert.equal(observations.analysis.length, 1);
+  const inputs = replayInputs(fixture, id);
+  const oldEvents = fixture.store.getPrecisionEvents(mailbox.id, id);
+  const initialChanges = totalChanges(fixture.store);
+  const replay = reconcileStoredAiProjectDecision(inputs);
+  assert.deepEqual(reconcileStoredAiProjectDecision(inputs), replay);
+  assert.deepEqual(reconcileStoredAiProjectDecision({ ...inputs, projects: [...inputs.projects].reverse() }), replay);
+  const dottedName = 'İonia Renewal';
+  assert.throws(() => reconcileStoredAiProjectDecision({
+    ...inputs,
+    message: { ...inputs.message, body: `${dottedName} quote.` },
+    projects: [{ ...project, aliases: [dottedName.toLowerCase()] }],
+  }), /exact source evidence/, 'a normalized match without an exact span cannot be confirmed');
+  assert.equal(totalChanges(fixture.store), initialChanges, 'pure frozen replay does not write');
+  assert.equal(typeof fixture.service.reconcileStoredAiProject, 'function', 'the explicit selected-row boundary must exist');
+  const result = fixture.reconcile(id);
+  assert.equal(result.changed, true);
+  assert.equal(totalChanges(fixture.store) - initialChanges, 2, 'only the current classification and its history are written');
+  assert.deepEqual(frozenAiArtifacts(fixture.store), observations);
+
+  fixture.reopen('2026-08-30T03:00:00.000Z');
+  const after = fixture.read(id);
+  assert.deepEqual(after, result.classification);
+  assert.equal(after.updatedAt, '2026-08-30T02:00:00.000Z');
+  assert.deepEqual({ ...after, updatedAt: before.updatedAt }, replay);
+  assert.equal(after.primaryProjectId, project.id);
+  assert.equal(after.projectKey, 'syn-atlas');
+  assert.equal(after.projectName, 'Atlas Systems');
+  assert.equal(after.projectResolution, 'confirmed');
+  assert.equal(after.reviewStatus, before.reviewStatus);
+  assert.deepEqual(after.evidence.project, rules.evidence.project);
+  const evidence = after.evidence.project;
+  assert.equal(evidence.sourceField, 'body');
+  assert.equal(evidence.sourceMessageId, id);
+  assert.equal(storedMessage.body.slice(evidence.startOffset, evidence.endOffset), exactText);
+  assert.equal(evidence.sourceHash, createHash('sha256').update(storedMessage.body).digest('hex'));
+  assert.equal(evidence.normalizationVersion, EVIDENCE_NORMALIZATION_VERSION);
+  assert.equal(validateClassificationEvidence(after, storedMessage).ok, true);
+  assertSameNonProjectFields(before, after);
+  const [newEvent, ...unchangedEvents] = fixture.store.getPrecisionEvents(mailbox.id, id);
+  assert.equal(newEvent.primaryProjectId, project.id);
+  assert.equal(newEvent.snapshot.analyzedAt, before.analyzedAt);
+  assert.deepEqual(unchangedEvents, oldEvents);
+  assert.deepEqual(frozenAiArtifacts(fixture.store), observations);
+
+  const stableChanges = totalChanges(fixture.store);
+  assert.deepEqual(fixture.reconcile(id), { classification: after, changed: false });
+  assert.equal(totalChanges(fixture.store), stableChanges, 'unchanged decisions do not rewrite the row or history');
+});
+
+test('selected reconciliation abstains on conflicting, weak, archived and quoted-only project signals', async (t) => {
+  const fixture = await storedAiFixture(t);
+  const { mailbox } = fixture;
+  const cases = [
+    { id: 'same-target', subject: '[Atlas Renewal] Follow-up', body: 'Atlas Renewal details.', resolution: 'confirmed' },
+    { id: 'conflict', subject: '[Boreal Renewal] Follow-up', body: 'Atlas Renewal details.', resolution: 'review_required' },
+    { id: 'weak', subject: '[Sample Vendor] Follow-up', body: 'The Atlas RenewalsOnly note is ready.', resolution: 'unassigned' },
+    { id: 'quoted', subject: 'Follow-up', body: 'Noted.\n\n-----Original Message-----\nAtlas Renewal details.', resolution: 'unassigned' },
+    { id: 'archived', subject: 'Retired Renewal follow-up', body: 'Noted.', resolution: 'unassigned' },
+    { id: 'unregistered', subject: '[Sample Vendor] Follow-up', body: 'Sample PoC.', resolution: 'candidate' },
+  ];
+  for (const { id, subject, body } of cases) fixture.addAi({ id, subject, body }, 0.92);
+  const atlas = fixture.register({ name: 'Atlas Systems', aliases: ['Atlas Renewal'] });
+  const boreal = fixture.register({ name: 'Boreal Systems', aliases: ['Boreal Renewal'] });
+  fixture.register({ name: 'Retired Systems', aliases: ['Retired Renewal'], status: 'archived' });
+  const observations = frozenAiArtifacts(fixture.store);
+  const expected = new Map();
+  for (const { id, resolution } of cases) {
+    const inputs = replayInputs(fixture, id);
+    const replay = reconcileStoredAiProjectDecision(inputs);
+    assert.deepEqual(reconcileStoredAiProjectDecision({ ...inputs, projects: [...inputs.projects].reverse() }), replay, id);
+    if (id === 'same-target') {
+      assert.throws(() => reconcileStoredAiProjectDecision({ ...inputs, projects: [atlas, atlas] }), /unique registry IDs/);
+      assert.throws(() => reconcileStoredAiProjectDecision({ ...inputs, message: null }), /active stored message/);
+      assert.equal(replay.evidence.project.exactText, 'Atlas Renewal');
+      assert.equal(replay.evidence.project.sourceField, 'subject');
+    }
+    if (id === 'conflict') {
+      assert.equal(inputs.classification.reviewStatus, 'auto');
+      assert.equal(replay.reviewStatus, 'review_required');
+      assert.ok(replay.reviewReasons.includes('multiple_project_matches'));
+      assert.deepEqual(replay.projectCandidate.matches.map(({ projectId, source }) => [projectId, source]), [
+        [atlas.id, 'body'], [boreal.id, 'subject'],
+      ]);
+      const collidingAlias = { ...boreal, aliases: ['Atlas Renewal'] };
+      const collision = reconcileStoredAiProjectDecision({ ...inputs, projects: [atlas, collidingAlias] });
+      assert.equal(collision.projectResolution, 'review_required');
+      assert.equal(collision.primaryProjectId, null);
+    }
+    assert.equal(replay.projectResolution, resolution, id);
+    assert.equal(replay.primaryProjectId, resolution === 'confirmed' ? atlas.id : null, id);
+    if (resolution === 'unassigned') {
+      assert.deepEqual(replay.projectCandidate, {}, id);
+      assert.equal(replay.evidence.project, null, id);
+    }
+    if (resolution === 'candidate') assert.equal(replay.evidence.project.exactText, 'Sample PoC');
+    assert.deepEqual(fixture.reconcile(id), {
+      classification: replay, changed: replay !== inputs.classification,
+    });
+    assertSameNonProjectFields(inputs.classification, replay);
+    expected.set(id, replay);
+  }
+  fixture.reopen();
+  assert.deepEqual(fixture.store.getPrecisionClassificationMap(mailbox.id), Object.fromEntries(expected));
+  assert.deepEqual(frozenAiArtifacts(fixture.store), observations);
+});
+
+test('explicit set and clear preserve AI provenance against reconciliation, late AI and WorkLink candidates', async (t) => {
+  const fixture = await storedAiFixture(t);
+  const { mailbox } = fixture;
+  const ids = ['explicit-set', 'explicit-clear', 'conflict', 'unprotected'];
+  const late = [];
+  for (const id of ids) {
+    const accepted = fixture.addAi({ id, from: `${id}@example.com`, subject: '[Atlas Renewal] Follow-up',
+      body: id === 'conflict' ? 'Boreal Renewal details.' : 'Atlas Renewal details.' }, 0.92);
+    if (id.startsWith('explicit-')) late.push({ ...accepted, rationale: 'Synthetic late AI attempt.' });
+  }
+  const atlas = fixture.register({ name: 'Atlas Systems', aliases: ['Atlas Renewal'] });
+  const boreal = fixture.register({ name: 'Boreal Systems', aliases: ['Boreal Renewal'] });
+  const archived = fixture.register({ name: 'Retired Systems', status: 'archived' });
+  const other = fixture.store.ensureMailbox({ key: 'other@example.com' });
+  const foreign = fixture.store.createProject(other.id, { name: 'Other project' });
+  for (const primaryProjectId of [archived.id, foreign.id, 999]) {
+    assert.throws(() => fixture.service.correct(mailbox.mailbox_key, 'explicit-set', { primaryProjectId }), /active project in the same mailbox/);
+  }
+
+  const clearBefore = fixture.reconcile('explicit-clear').classification;
+  assert.equal(clearBefore.primaryProjectId, atlas.id);
+  assert.equal(fixture.reconcile('conflict').classification.projectResolution, 'review_required');
+  const aiBefore = frozenAiArtifacts(fixture.store);
+  const expected = {};
+  for (const [id, input, primaryProjectId] of [
+    ['explicit-set', { primaryProjectId: boreal.id }, boreal.id],
+    ['explicit-clear', { clearProject: true }, null],
+  ]) {
+    const before = replayInputs(fixture, id);
+    const { correction, classification } = fixture.service.correct(mailbox.mailbox_key, id, {
+      ...input, reasonCode: `synthetic-${id}`, note: 'Human project decision.', savedAt: '2026-08-30T00:50:00.000Z',
+    });
+    assert.equal(classification.primaryProjectId, primaryProjectId);
+    assert.equal(classification.projectResolution, primaryProjectId ? 'confirmed' : 'unassigned');
+    if (!primaryProjectId) assert.deepEqual(classification.projectCandidate, {});
+    assert.equal(classification.source, 'user-corrected');
+    assert.equal(classification.reviewStatus, 'corrected');
+    assert.equal(classification.correctedAt, correction.savedAt);
+    assert.equal(classification.confidence.project, 1);
+    assert.equal(classification.evidence.project.sourceField, 'user_correction');
+    assert.equal(classification.evidence.project.exactText, correction.note);
+    assertSameNonProjectFields({ ...before.classification, source: 'user-corrected', correctedAt: correction.savedAt,
+      reviewReasons: [...before.classification.reviewReasons, `user:${correction.reasonCode}`] }, classification);
+    const modelReplay = reconcileStoredAiProjectDecision({ ...before, correction });
+    assert.equal(modelReplay.primaryProjectId, primaryProjectId);
+    assert.deepEqual(modelReplay.evidence.project, classification.evidence.project);
+
+    const policy = fixture.store.saveLearningPolicy(mailbox.id, {
+      policyKey: `synthetic-competing-${id}`, senderEmail: before.message.from,
+      conversationId: before.message.conversationId, subjectTokens: subjectTokens(before.message.subject),
+      overrides: { primaryProjectId: atlas.id, projectResolution: 'confirmed' },
+    });
+    assert.equal(fixture.service.matchingPolicy(mailbox.id, before.message).id, policy.id);
+    assert.deepEqual(reconcileStoredAiProjectDecision(replayInputs(fixture, id)), classification);
+    assert.deepEqual(fixture.reconcile(id), { classification, changed: false });
+    expected[id] = fixture.service.getClassification(mailbox.mailbox_key, id);
+  }
+
+  assert.deepEqual(fixture.service.acceptLlmObservations(mailbox.mailbox_key, late, {
+    ...syntheticAiMeta, analyzedAt: '2026-08-30T01:15:00.000Z',
+  }), { accepted: [], skipped: ids.slice(0, 2).map((messageId) => ({ messageId, reason: 'explicit-correction' })) });
+  assert.deepEqual(frozenAiArtifacts(fixture.store), aiBefore);
+
+  const snapshot = {
+    workspaceId: 'synthetic-workspace', snapshotId: 'synthetic-snapshot', snapshotHash: 'sha256:synthetic',
+    capturedAt: '2026-08-30T01:00:00.000Z', readOnlySource: true, accounts: [], activities: [], finance: [],
+    projects: [{ sourceId: 'synthetic-external-id', properties: {
+      '프로젝트명(Title)': 'Atlas Renewal', 프로젝트ID: 'SYN-001',
+    } }],
+  };
+  const workLinks = new WorkLinkService({ store: fixture.store, workSystem: createNotionWorkSystem({ snapshot }) });
+  const conflict = fixture.read('conflict');
+  const refresh = await workLinks.refresh(mailbox.mailbox_key);
+  assert.equal(refresh.completeness, 'complete');
+  assert.equal(refresh.links.length, ids.length);
+  assert.ok(refresh.links.every((link) => link.status === 'candidate' && link.externalId === 'synthetic-external-id'));
+
+  fixture.reopen('2026-08-30T03:00:00.000Z');
+  for (const id of ids.slice(0, 2)) {
+    assert.deepEqual(fixture.service.getClassification(mailbox.mailbox_key, id), expected[id]);
+    assert.deepEqual(fixture.reconcile(id), { classification: expected[id].classification, changed: false });
+  }
+  assert.deepEqual(fixture.read('conflict'), conflict);
+  const candidate = fixture.read('unprotected');
+  assert.equal(candidate.primaryProjectId, null);
+  assert.equal(candidate.projectResolution, 'candidate');
+  assert.equal(candidate.projectCandidate.externalId, 'synthetic-external-id');
+  assert.throws(() => fixture.reconcile('unprotected'), /AI-backed classification/);
+  assert.deepEqual(fixture.read('unprotected'), candidate);
+  assert.deepEqual(frozenAiArtifacts(fixture.store), aiBefore);
+});
+
+test('late LLM rejections preserve explicit set and clear while retaining the uncorrected fallback', async (t) => {
+  const fixture = await storedAiFixture(t);
+  const { mailbox } = fixture;
+  const mailboxUser = mailbox.mailbox_key;
+  const [set, clear, control] = ['rejected-set', 'rejected-clear', 'rejected-control'];
+  const ids = [set, clear, control];
+  const atlas = fixture.register({ name: 'Atlas Systems', aliases: ['Atlas Renewal'] });
+  const boreal = fixture.register({ name: 'Boreal Systems' });
+  for (const id of ids) {
+    fixture.addAi({ id, from: `${id}@example.com`, subject: '[Atlas Renewal] Follow-up', body: 'Atlas Renewal details.' }, 0.92);
+  }
+  assert.equal(fixture.read(clear).primaryProjectId, atlas.id, 'clear removes an existing link');
+  for (const [id, input] of [[set, { primaryProjectId: boreal.id }], [clear, { clearProject: true }]]) {
+    const { learningPolicy } = fixture.service.correct(mailboxUser, id, { ...input, savedAt: '2026-08-30T00:50:00.000Z' });
+    // A policy learned later must not mask or override the stored explicit decision.
+    fixture.store.saveLearningPolicy(mailbox.id, {
+      ...learningPolicy, savedAt: '2026-08-30T01:30:00.000Z',
+      overrides: { primaryProjectId: atlas.id, projectResolution: 'confirmed' },
+    });
+  }
+  const read = (id) => fixture.service.getClassification(mailboxUser, id);
+  const correctedBefore = [read(set), read(clear)];
+  const controlBefore = read(control);
+  assert.equal(controlBefore.classification.source, 'ai');
+  assert.equal(controlBefore.correction, null);
+  const aiBefore = frozenAiArtifacts(fixture.store);
+
+  fixture.reopen('2026-08-30T02:00:00.000Z');
+  const messages = ids.map((id) => fixture.store.getMessage(mailbox.id, id));
+  for (const message of messages) {
+    assert.equal(fixture.service.rulesClassification(mailboxUser, message).primaryProjectId, atlas.id);
+  }
+  const rules = t.mock.method(fixture.service, 'rulesClassification');
+  const policy = t.mock.method(fixture.service, 'matchingPolicy');
+  const { rejected } = parsePrecisionLlmResponse('{"messages":[]}', messages);
+  const meta = { ...syntheticAiMeta, analyzedAt: '2026-08-30T02:00:00.000Z' };
+  const recorded = fixture.service.recordLlmFailures(mailboxUser, rejected, meta);
+  assert.equal(recorded.length, ids.length, 'corrected rows still count as recorded rejections');
+
+  fixture.reopen('2026-08-30T03:00:00.000Z');
+  const correctedAfter = [read(set), read(clear)];
+  assert.deepEqual(correctedAfter.map(({ classification }) => classification.primaryProjectId), [boreal.id, null],
+    'late rejection must not replace the explicit set or clear with the rules project');
+  assert.deepEqual(correctedAfter, correctedBefore, 'current classification, provenance and event history are unchanged');
+  assert.deepEqual(rules.mock.calls.map(({ arguments: args }) => args[1].id), [control]);
+  assert.deepEqual(policy.mock.calls.map(({ arguments: args }) => args[1].id), [control]);
+
+  const controlAfter = read(control);
+  assert.equal(controlAfter.classification.primaryProjectId, atlas.id);
+  assert.equal(controlAfter.classification.source, 'rules');
+  assert.ok(controlAfter.classification.reviewReasons.includes(`llm-failed:${rejected[2].code}`));
+  const [fallbackEvent, ...previousEvents] = controlAfter.events;
+  assert.equal(fallbackEvent.fingerprint, controlAfter.classification.fingerprint);
+  assert.deepEqual(previousEvents, controlBefore.events);
+  assert.deepEqual(recorded, [...correctedAfter, controlAfter].map(({ classification }) => classification));
+
+  const { analysis, observations } = frozenAiArtifacts(fixture.store);
+  const errorReceipts = analysis.filter((row) => row.cache_key.endsWith('::failed'));
+  assert.deepEqual(analysis.filter((row) => !row.cache_key.endsWith('::failed')), aiBefore.analysis);
+  assert.deepEqual(observations.filter((row) => row.review_status !== 'rejected'), aiBefore.observations);
+  assert.deepEqual(errorReceipts.map((row) => [row.message_id, row.cache_key, row.source, row.error_code, row.error_message]),
+    aiBefore.analysis.map((row, i) => [row.message_id, `${row.cache_key}::failed`,
+      i === 2 ? 'rules-fallback' : 'ai', rejected[i].code, rejected[i].message]));
+  assert.deepEqual(observations.filter((row) => row.review_status === 'rejected').map((row) => [
+    row.message_id, row.observation_type, row.source, row.provider, row.model, row.prompt_version,
+    JSON.parse(row.value_json), row.created_at,
+  ]), aiBefore.analysis.map((row, i) => [row.message_id, 'precision-classification', 'ai',
+    meta.provider, meta.model, meta.promptVersion, { code: rejected[i].code }, meta.analyzedAt]));
+});
+
+test('selected reconciliation rejects missing, out-of-mailbox, absent classification, rules and deleted rows without writes', async (t) => {
+  const fixture = await storedAiFixture(t);
+  const { store, service, mailbox, folder } = fixture;
+  for (const id of ['no-classification', 'rules-only']) {
+    store.upsertNormalizedMessage({ mailboxId: mailbox.id, folderId: folder.id,
+      message: graphMessage({ id, subject: 'Follow-up', body: 'Noted.' }) });
+  }
+  service.classifyOne(mailbox.mailbox_key, 'rules-only');
+  fixture.addAi({ id: 'deleted', subject: 'Follow-up', body: 'Noted.' });
+  store.markMessageRemoved({ mailboxId: mailbox.id, folderId: folder.id,
+    item: normalizeGraphMessage({ id: 'deleted', '@removed': { reason: 'deleted' } }) });
+  assert.ok(store.getMessage(mailbox.id, 'deleted').deletedAt);
+
+  const other = store.ensureMailbox({ key: 'other@example.com' });
+  const otherFolder = store.ensureFolder({ mailboxId: other.id, graphId: 'inbox', displayName: 'Inbox' });
+  seedAcceptedAi(store, service, other, otherFolder, graphMessage({ id: 'other-only', subject: 'Follow-up', body: 'Noted.' }));
+  const changes = totalChanges(store);
+  const classifications = store.getPrecisionClassificationMap(mailbox.id);
+  const otherClassifications = store.getPrecisionClassificationMap(other.id);
+  assert.throws(() => service.reconcileStoredAiProject('', 'rules-only'), /explicit mailbox and message ID/);
+  assert.throws(() => service.reconcileStoredAiProject(mailbox.mailbox_key, ''), /explicit mailbox and message ID/);
+  assert.throws(() => service.reconcileStoredAiProject('unknown@example.com', 'rules-only'), /existing mailbox/);
+  for (const id of ['unknown', 'other-only', 'deleted']) {
+    assert.throws(() => fixture.reconcile(id), /active stored message/);
+  }
+  for (const id of ['no-classification', 'rules-only']) {
+    assert.throws(() => fixture.reconcile(id), /AI-backed classification/);
+  }
+  assert.equal(store.getMailbox('unknown@example.com'), null);
+  assert.equal(store.getMailbox('me'), null);
+  assert.equal(totalChanges(store), changes);
+  assert.deepEqual(store.getPrecisionClassificationMap(mailbox.id), classifications);
+  assert.deepEqual(store.getPrecisionClassificationMap(other.id), otherClassifications);
 });
 
 test('user precision correction survives automated reclassification and restart', async () => {
