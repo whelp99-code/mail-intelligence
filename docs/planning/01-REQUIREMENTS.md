@@ -103,6 +103,8 @@ Implementation trace (#97, not a release-gate completion claim): REQ-PROJ-002/00
 
 PR #98 review follow-up: `precision-classification-v1.2.2-fix13` distinguishes changed candidate rules from stored fix11/fix12 outputs (REQ-INT-011). Project-phrase candidates normalize whitespace for matching while preserving subject/current-body exact evidence, including tabs, non-ASCII/repeated spaces and case-insensitive PoC phrases (REQ-PROJ-001). Whitespace-only Notion business keys are absent; duplicate non-empty Notion business keys and duplicate MI keys (exact business key or UUID value) are ambiguous independently of references and input order (REQ-PROJ-004). `ambiguousMiProjects` exposes duplicate-key local rows; `counts.ambiguous` counts ambiguous Notion rows plus those MI rows. Unreferenced MI rows remain in `unmatchedMiProjects` even when ambiguous. The same synthetic tests cover these regressions; no stored-decision reclassification or accuracy improvement is claimed.
 
+The fix14 implementation adds exact normalized bracket-tag matching with original-source spans, mailbox-scoped Notion project-key synchronization, and review-only thread/serial propagation during selected stored-AI reconciliation (REQ-PROJ-001/002/003/004, REQ-INT-009/011). The synchronization preserves local project IDs and protects user-owned keys. The release-gate status and synthetic verification scope are tracked in [Project linking verification for #97 and #99](../qa/PROJECT-LINKING-97-99.md).
+
 ---
 
 ## 6. Persistent knowledge and learning requirements

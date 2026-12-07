@@ -12,7 +12,7 @@ import {
 } from './operational-classification.js';
 import { isWorkLinkDerivedClassification } from './work-link-projection.js';
 
-export const PRECISION_CLASSIFICATION_VERSION = 'precision-classification-v1.2.2-fix13';
+export const PRECISION_CLASSIFICATION_VERSION = 'precision-classification-v1.2.2-fix14';
 export const EVIDENCE_NORMALIZATION_VERSION = 'exact-source-span-v1';
 
 export const WORK_STATES = Object.freeze([
@@ -597,6 +597,19 @@ function containsTerm(text, term) {
   return false;
 }
 
+function subjectProjectSpans(value) {
+  const subject = String(value || '');
+  const pattern = /\[([^\]\u005B［］\r\n]+)\]|［([^\]\u005B［］\r\n]+)］/gu;
+  const brackets = [...subject.matchAll(pattern)];
+  return {
+    tags: brackets.map((match) => {
+      const label = match[1] ?? match[2];
+      return { text: label.trim(), start: match.index + 1 + label.length - label.trimStart().length };
+    }),
+    outside: subject.replace(pattern, (tag) => '\0'.repeat(tag.length)),
+  };
+}
+
 function extractProjectCandidate(subject, body) {
   // Registered names/aliases are resolved first by resolveProject. Brackets alone
   // identify neither a project nor an alias; retain only project-phrase evidence.
@@ -608,13 +621,15 @@ function extractProjectCandidate(subject, body) {
 }
 
 export function resolveProject(message, projects = []) {
-  const subject = normalizeComparable(message.subject || '');
+  const { tags, outside } = subjectProjectSpans(message.subject);
+  const subject = normalizeComparable(outside);
   const currentBody = stripQuotedHistory(message.body || message.bodyPreview || '');
   const body = normalizeComparable(currentBody);
   const matches = [];
   for (const project of projects.filter((item) => String(item.status || 'active') === 'active')) {
     const terms = projectTerms(project);
-    const subjectTerm = terms.find((term) => containsTerm(subject, term.normalized));
+    const subjectTerm = terms.find((term) => tags.some((tag) => normalizeComparable(tag.text) === term.normalized))
+      || terms.find((term) => containsTerm(subject, term.normalized));
     const bodyTerm = terms.find((term) => containsTerm(body, term.normalized));
     if (!subjectTerm && !bodyTerm) continue;
     matches.push({
@@ -1429,7 +1444,7 @@ function dueEvidenceClause(clauses, due) {
     || null;
 }
 
-function exactTermClause(sourceText, term, sourceField, sourceMessageId, requireTermBoundary) {
+function exactTermClause(sourceText, term, sourceField, sourceMessageId, requireTermBoundary, matchText = sourceText) {
   const source = String(sourceText || '');
   const needle = String(term || '');
   if (!source || !needle) return null;
@@ -1441,7 +1456,7 @@ function exactTermClause(sourceText, term, sourceField, sourceMessageId, require
   const sourcePattern = requireTermBoundary
     ? `(?<![\\p{L}\\p{N}])${pattern}(?=$|[^\\p{L}\\p{N}]|(?:에서|으로|와|과|은|는|이|가|을|를|의|및)(?:$|[^\\p{L}\\p{N}]))`
     : pattern;
-  const match = new RegExp(sourcePattern, 'iu').exec(source);
+  const match = new RegExp(sourcePattern, 'iu').exec(matchText);
   if (!match) return null;
   const index = match.index;
   const exactText = match[0];
@@ -1460,14 +1475,24 @@ function exactTermClause(sourceText, term, sourceField, sourceMessageId, require
 
 export function projectResolutionMetadata(message, project, workState = '') {
   const candidate = project.projectCandidate;
+  if (['thread', 'serial'].includes(candidate?.source)) {
+    return { evidence: candidate.targetSerialEvidence ?? null, confidence: project.confidence, reviewReasons: [] };
+  }
   const term = candidate?.matchedTerm || candidate?.label || '';
   const sourceField = candidate?.source === 'body' ? 'body' : 'subject';
   const sourceText = sourceField === 'body'
     ? splitMessageHistory(message.body || message.bodyPreview || '').currentContent
     : String(message.subject || '');
+  const subject = sourceField === 'subject' ? subjectProjectSpans(sourceText) : null;
+  const tag = candidate?.matchedTerm && subject?.tags.find((span) =>
+    normalizeComparable(span.text) === normalizeComparable(term));
+  const clause = tag ? {
+    sourceText, sourceField, sourceMessageId: message.id,
+    startOffset: tag.start, endOffset: tag.start + tag.text.length, exactText: tag.text, text: tag.text,
+  } : exactTermClause(sourceText, term, sourceField, message.id, Boolean(candidate?.matchedTerm),
+    candidate?.matchedTerm ? subject?.outside ?? sourceText : sourceText);
   return {
-    evidence: term ? evidence(exactTermClause(sourceText, term, sourceField, message.id, Boolean(candidate?.matchedTerm)),
-      'project', `project-${candidate?.source || 'candidate'}`) : null,
+    evidence: evidence(clause, 'project', `project-${candidate?.source || 'candidate'}`),
     confidence: Number(project.confidence.toFixed(3)),
     reviewReasons: project.projectResolution === 'review_required'
       ? PROJECT_REVIEW_REASONS.filter((reason) => reason !== 'project_conflict_requires_review' || workState !== 'review_required')
@@ -1859,8 +1884,65 @@ export function refreshProjectResolution(classification, rules) {
   return next;
 }
 
+function serialEvidence(message) {
+  const serials = new Map();
+  for (const [sourceField, sourceText] of [
+    ['subject', String(message.subject || '')],
+    ['body', stripQuotedHistory(message.body || message.bodyPreview || '')],
+  ]) {
+    for (const match of sourceText.matchAll(/(?<![\p{L}\p{N}])(?:S\/N|serial(?:\s+number)?)\s*[:#]\s*([A-Z0-9]+(?:-[A-Z0-9]+)*)(?![\p{L}\p{N}_-])/giu)) {
+      const serial = match[1].toUpperCase();
+      if (serial.length < 6 || serial.length > 48 || !/\d/.test(serial)) continue;
+      const startOffset = match.index + match[0].length - match[1].length;
+      const span = { sourceField, sourceText, sourceMessageId: message.id, startOffset,
+        endOffset: startOffset + match[1].length, text: match[1], exactText: match[1] };
+      if (!serials.has(serial)) serials.set(serial, evidence(span, 'project', 'project-serial-v1'));
+    }
+  }
+  return serials;
+}
+
+function resolveProjectWithPeers(message, projects, peers) {
+  const direct = resolveProject(message, projects);
+  if (!peers.length || direct.projectResolution === 'review_required') return direct;
+  const serials = serialEvidence(message);
+  const links = [];
+  for (const { message: peer, classification } of peers) {
+    if (!peer?.id || peer.deletedAt || peer.id === message.id
+      || classification?.messageId !== peer.id || classification.projectResolution !== 'confirmed') continue;
+    const sameThread = Boolean(message.conversationId && peer.conversationId === message.conversationId);
+    const peerSerials = serialEvidence(peer);
+    const serial = [...serials.keys()].find((key) => peerSerials.has(key));
+    if (!sameThread && !serial) continue;
+    // A propagated decision never supplies evidence for another propagation.
+    const resolved = resolveProject(peer, projects);
+    if (resolved.primaryProjectId !== classification.primaryProjectId || resolved.primaryProjectId == null) continue;
+    const sourceEvidence = projectResolutionMetadata(peer, resolved).evidence;
+    if (!sourceEvidence) continue;
+    links.push({
+      ...resolved.projectCandidate, source: sameThread ? 'thread' : 'serial',
+      rule: sameThread ? 'project-thread-v1' : 'project-serial-v1',
+      confidence: 0.65, sourceMessageId: peer.id, sourceEvidence,
+      ...(sameThread ? { conversationId: peer.conversationId } : {
+        targetSerialEvidence: serials.get(serial), sourceSerialEvidence: peerSerials.get(serial),
+      }),
+    });
+  }
+  if (!links.length) return direct;
+  const matches = [...links, ...(direct.primaryProjectId == null ? [] : [direct.projectCandidate])]
+    .sort((a, b) => a.projectId - b.projectId
+      || String(a.sourceMessageId || '').localeCompare(String(b.sourceMessageId || ''), 'en'));
+  if (new Set(matches.map(({ projectId }) => projectId)).size > 1) {
+    return { primaryProjectId: null, projectResolution: 'review_required',
+      projectCandidate: { matches }, confidence: 0, reviewReasons: ['multiple_project_matches'] };
+  }
+  if (direct.primaryProjectId != null) return direct;
+  return { primaryProjectId: null, projectResolution: 'candidate',
+    projectCandidate: { ...matches[0], matches }, confidence: 0.65, reviewReasons: [] };
+}
+
 /** Project-only decision for a stored AI classification and frozen, mailbox-scoped inputs. */
-export function reconcileStoredAiProjectDecision({ message, classification, projects, correction = null }) {
+export function reconcileStoredAiProjectDecision({ message, classification, projects, correction = null, peers = [] }) {
   if (!message?.id || message.deletedAt || classification?.messageId !== message.id
     || (correction?.messageId && correction.messageId !== message.id)) {
     throw new Error('Project reconciliation requires matching active stored message inputs.');
@@ -1897,7 +1979,9 @@ export function reconcileStoredAiProjectDecision({ message, classification, proj
       reviewReasons: corrected.reviewReasons,
     };
   } else {
-    const resolved = resolveProject(message, projects);
+    if (['confirmed', 'corrected'].includes(classification.reviewStatus)
+      || classification.source === 'user-corrected') return classification;
+    const resolved = resolveProjectWithPeers(message, projects, peers);
     // Conflicts abstain; order the retained evidence by registry ID, never by score.
     resolved.projectCandidate?.matches?.sort((left, right) => left.projectId - right.projectId);
     const metadata = projectResolutionMetadata(message, resolved, classification.workState);
