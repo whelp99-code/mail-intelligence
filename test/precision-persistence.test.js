@@ -428,6 +428,28 @@ test('selected reconciliation abstains on conflicting, weak, archived and quoted
       const collision = reconcileStoredAiProjectDecision({ ...inputs, projects: [atlas, collidingAlias] });
       assert.equal(collision.projectResolution, 'review_required');
       assert.equal(collision.primaryProjectId, null);
+
+      const resolvedOnce = reconcileStoredAiProjectDecision({
+        ...inputs,
+        classification: collision,
+        projects: [atlas, { ...boreal, status: 'archived' }],
+      });
+      assert.equal(resolvedOnce.projectResolution, 'confirmed');
+      assert.equal(resolvedOnce.primaryProjectId, atlas.id);
+      assert.equal(resolvedOnce.reviewStatus, 'auto', 'resolving a project-only conflict clears review_required');
+      assert.deepEqual(resolvedOnce.reviewReasons, inputs.classification.reviewReasons);
+
+      const lowConf = {
+        ...collision,
+        confidence: { ...collision.confidence, workState: 0.48 },
+      };
+      const resolvedLowConf = reconcileStoredAiProjectDecision({
+        ...inputs,
+        classification: lowConf,
+        projects: [atlas, { ...boreal, status: 'archived' }],
+      });
+      assert.equal(resolvedLowConf.projectResolution, 'confirmed');
+      assert.equal(resolvedLowConf.reviewStatus, 'review_required', 'low-confidence AI still requires review after conflict clears');
     }
     assert.equal(replay.projectResolution, resolution, id);
     assert.equal(replay.primaryProjectId, resolution === 'confirmed' ? atlas.id : null, id);

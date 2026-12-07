@@ -1825,11 +1825,34 @@ function withProjectResolution(classification, rules) {
   };
 }
 
+const LLM_REVIEW_CONFIDENCE_THRESHOLD = 0.55;
+
+function reconciledReviewStatus(classification, next) {
+  if (['corrected', 'confirmed'].includes(classification.reviewStatus)) return classification.reviewStatus;
+  if (classification.workState === 'review_required' || next.projectResolution === 'review_required') {
+    return 'review_required';
+  }
+  const hasLowAiConfidence = ['workState', 'nextActor', 'priority'].some((field) => {
+    const score = classification.confidence?.[field];
+    return Number.isFinite(score) && score < LLM_REVIEW_CONFIDENCE_THRESHOLD;
+  });
+  if (hasLowAiConfidence) return 'review_required';
+  const projectReasons = new Set(PROJECT_REVIEW_REASONS);
+  const hadProjectReview = classification.projectResolution === 'review_required'
+    || (classification.reviewReasons || []).some((reason) => projectReasons.has(reason));
+  if (classification.reviewStatus === 'review_required' && !hadProjectReview) {
+    return 'review_required';
+  }
+  if (!['ai', 'hybrid'].includes(classification.source)
+    && classification.reviewStatus === 'review_required' && next.reviewReasons.length) {
+    return 'review_required';
+  }
+  return 'auto';
+}
+
 export function refreshProjectResolution(classification, rules) {
   const next = withProjectResolution(classification, rules);
-  next.reviewStatus = classification.reviewStatus === 'corrected' ? 'corrected'
-    : classification.workState === 'review_required' || rules.projectResolution === 'review_required'
-      || (classification.reviewStatus === 'review_required' && next.reviewReasons.length) ? 'review_required' : 'auto';
+  next.reviewStatus = reconciledReviewStatus(classification, next);
   next.analyzedAt = rules.analyzedAt;
   next.operational = deriveOperationalClassification(next);
   next.fingerprint = classificationFingerprint(next);
@@ -1887,10 +1910,8 @@ export function reconcileStoredAiProjectDecision({ message, classification, proj
       confidence: { project: metadata.confidence },
       reviewReasons: metadata.reviewReasons,
     });
-    // A project conflict can require review, but resolving it cannot waive independent review.
-    if (resolved.projectResolution === 'review_required' && next.reviewStatus !== 'corrected') {
-      next.reviewStatus = 'review_required';
-    }
+    // Recompute reviewStatus when project conflict reasons clear, preserving independent review needs.
+    next.reviewStatus = reconciledReviewStatus(classification, next);
   }
 
   const project = registry.get(next.primaryProjectId);
