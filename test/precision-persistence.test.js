@@ -990,6 +990,20 @@ test('#97: sync previews, registers missing Notion keys and keeps bindings throu
   assert.throws(() => sync([{ ...manualPage, projectKey: 'new-manual-key' }], { apply: true }), /user-owned/);
   assert.equal(fixture.store.getProject(mailbox.id, manual.id).projectKey, 'manual-key');
   assert.throws(() => sync([{ ...snapshot[0], projectKey: snapshot[1].sourceId }, snapshot[1]]), /Ambiguous/);
+  const uuidKey = '44444444-2222-3333-4444-555555555555';
+  const compactUuidKey = uuidKey.replace(/-/g, '');
+  const changesBeforeUuid = totalChanges(fixture.store);
+  const countBeforeUuid = fixture.store.listProjects(mailbox.id, { includeArchived: true }).length;
+  assert.throws(() => sync([
+    { sourceId: '55555555-2222-3333-4444-555555555555', projectKey: uuidKey, name: 'UUID Hyphen' },
+    { sourceId: '66666666-2222-3333-4444-555555555555', projectKey: compactUuidKey, name: 'UUID Compact' },
+  ], { apply: true }), /Ambiguous/);
+  assert.equal(totalChanges(fixture.store), changesBeforeUuid);
+  assert.equal(fixture.store.listProjects(mailbox.id, { includeArchived: true }).length, countBeforeUuid);
+  fixture.register({ name: 'Existing UUID Form', projectKey: uuidKey, createdBy: 'import' });
+  assert.throws(() => sync([
+    { sourceId: '66666666-2222-3333-4444-555555555555', projectKey: compactUuidKey, name: 'Dup Compact' },
+  ], { apply: true }), /Ambiguous/);
 });
 
 test('#97: propagation rejects cross-mailbox and quoted serials and abstains on a conflicting thread', async (t) => {
