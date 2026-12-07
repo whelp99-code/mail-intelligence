@@ -18,6 +18,7 @@ import {
 } from '../application/handled-elsewhere.js';
 
 import { deriveOperationalClassification } from '../domain/operational-classification.js';
+import { planNotionProjectSync } from '../domain/project-registry-diagnostic.js';
 import { PROJECT_REVIEW_REASONS } from '../domain/precision-classifier.js';
 import { normalizeIntelligentSearchToken, tokenizeIntelligentSearchText } from '../domain/intelligent-search.js';
 import { planProjectRegistration, planProjectBatch, normalizeProjectKey, normalizeProjectName } from '../domain/project-registration.js';
@@ -1311,6 +1312,53 @@ export class SQLiteMailStore {
     const row = this.db.prepare('SELECT * FROM projects WHERE mailbox_id = ? AND id = ?')
       .get(mailboxId, Number(projectId));
     return projectRow(row);
+  }
+
+  syncNotionProjectKeys(mailboxId, notionProjects, { apply = false } = {}) {
+    const sync = () => {
+      const key = `notion.project-key-bindings.v1.${mailboxId}`;
+      const bindings = this.getMetadata(key, {});
+      const existing = this.listProjects(mailboxId, { includeArchived: true });
+      const plans = planNotionProjectSync(notionProjects, existing, bindings);
+      const report = plans.map(({ action, sourceId, projectKey, existing: project }) => ({
+        action, sourceId, projectKey: projectKey ?? project?.projectKey ?? null, projectId: project?.id ?? null,
+      }));
+      // Validate the full batch during preview, including name and alias collisions.
+      const registrations = [];
+      for (const plan of plans.filter(({ action }) => action === 'create')) {
+        const registration = planProjectRegistration({ name: plan.name, projectKey: plan.projectKey,
+          createdBy: 'import' }, [...existing, ...registrations.map((item) => item.project)]);
+        if (registration.action !== 'create') throw new Error('Notion sync requires a new project key.');
+        registrations.push(registration);
+      }
+      if (apply !== true) return { applied: false, projects: report };
+      let newProjects = 0;
+      let bindingsChanged = false;
+      for (const [index, plan] of plans.entries()) {
+        if (plan.action === 'skip') continue;
+        let project = plan.existing;
+        if (plan.action === 'create') {
+          project = this.saveProjectRegistration(mailboxId, registrations[newProjects++]);
+        }
+        if (plan.action === 'update_key') {
+          this.db.prepare('UPDATE projects SET project_key = ?, updated_at = ? WHERE mailbox_id = ? AND id = ?')
+            .run(plan.projectKey, this.now(), mailboxId, project.id);
+          this.audit('project.key_synced', { entityType: 'project', entityId: project.id,
+            payload: { sourceId: plan.sourceId, previousKey: project.projectKey, projectKey: plan.projectKey } });
+        }
+        if (bindings[plan.sourceId] !== project.id) {
+          bindings[plan.sourceId] = project.id;
+          bindingsChanged = true;
+        }
+        report[index].projectId = project.id;
+      }
+      if (bindingsChanged) this.setMetadata(key, bindings);
+      return { applied: true, projects: report };
+    };
+    if (!Number.isSafeInteger(mailboxId) || !this.db.prepare('SELECT id FROM mailboxes WHERE id = ?').get(mailboxId)) {
+      throw new Error('Notion project sync requires an existing mailbox.');
+    }
+    return apply === true ? this.transaction(sync) : sync();
   }
 
   createProject(mailboxId, {

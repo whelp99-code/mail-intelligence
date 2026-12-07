@@ -80,6 +80,15 @@ export class PrecisionIntelligenceService {
     return this.store.listProjects(mailbox.id, options);
   }
 
+  syncNotionProjectKeys(mailboxUser, notionProjects, options = {}) {
+    if (typeof mailboxUser !== 'string' || !mailboxUser.trim()) {
+      throw new Error('Notion project sync requires an explicit mailbox.');
+    }
+    const mailbox = this.store.getMailbox(mailboxKey(mailboxUser));
+    if (!mailbox) throw new Error('Notion project sync requires an existing mailbox.');
+    return this.store.syncNotionProjectKeys(mailbox.id, notionProjects, options);
+  }
+
   createProject(mailboxUser = '', project = {}, { reclassify = true } = {}) {
     const mailbox = this.ensureMailbox(mailboxUser);
     const created = this.store.createProject(mailbox.id, project);
@@ -102,7 +111,7 @@ export class PrecisionIntelligenceService {
   }
 
   /** Explicitly reconcile one existing AI-backed row; never create a mailbox or analyze mail. */
-  reconcileStoredAiProject(mailboxUser, messageId) {
+  reconcileStoredAiProject(mailboxUser, messageId, { propagate = false, serialPeerIds = [] } = {}) {
     if (typeof mailboxUser !== 'string' || !mailboxUser.trim()
       || typeof messageId !== 'string' || !messageId.trim()) {
       throw new Error('Project reconciliation requires an explicit mailbox and message ID.');
@@ -114,13 +123,31 @@ export class PrecisionIntelligenceService {
       if (!message || message.deletedAt) throw new Error('Project reconciliation requires an active stored message.');
       const previous = this.store.getPrecisionClassification(mailbox.id, messageId);
       if (!previous) throw new Error('Project reconciliation requires an AI-backed classification.');
+      if (typeof propagate !== 'boolean' || !Array.isArray(serialPeerIds) || serialPeerIds.length > 500
+        || serialPeerIds.some((id) => typeof id !== 'string' || !id.trim())
+        || (!propagate && serialPeerIds.length)) throw new Error('Invalid project propagation scope.');
+      const correction = this.store.getPrecisionCorrection(mailbox.id, messageId);
+      const thread = propagate && message.conversationId
+        ? this.store.getThreadMessages(mailbox.id, messageId, { limit: 500 }) : [];
+      // A capped thread could omit a contradictory message.
+      const peerIds = propagate && thread.length < 500
+        ? new Set([...thread.map(({ id }) => id), ...serialPeerIds]) : new Set();
+      peerIds.delete(messageId);
+      const peers = [...peerIds].map((id) => ({
+        message: this.store.getMessage(mailbox.id, id),
+        classification: this.store.getPrecisionClassification(mailbox.id, id),
+      }));
       const next = reconcileStoredAiProjectDecision({
         message,
         classification: previous,
         projects: this.store.listProjects(mailbox.id),
-        correction: this.store.getPrecisionCorrection(mailbox.id, messageId),
+        correction,
+        peers,
       });
-      if (next === previous) return { classification: previous, changed: false };
+      // Keep learned edits as well as explicit corrections on contextual replay.
+      if (next === previous || (propagate && !correction && this.matchingPolicy(mailbox.id, message))) {
+        return { classification: previous, changed: false };
+      }
       return { classification: this.store.savePrecisionClassification(mailbox.id, messageId, next), changed: true };
     });
   }

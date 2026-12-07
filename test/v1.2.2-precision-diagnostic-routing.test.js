@@ -19,7 +19,7 @@ test('precision diagnostic requires a clean strict evaluation without report-onl
   assert.equal(result.status, 0, result.stderr);
   const report = JSON.parse(result.stdout);
   assert.equal(report.precisionDiagnostic, 'PASS');
-  assert.equal(report.classifierVersion, 'precision-classification-v1.2.2-fix13');
+  assert.equal(report.classifierVersion, 'precision-classification-v1.2.2-fix14');
   assert.equal(report.strictExitCode, 0);
   assert.equal(report.blocking, 0);
   assert.equal(report.reportOnly, 0);

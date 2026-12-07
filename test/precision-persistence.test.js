@@ -28,11 +28,12 @@ function graphMessage({
   receivedDateTime = '2026-08-30T00:00:00.000Z',
   from = 'customer@example.com',
   name = '고객 담당자',
+  conversationId = `conversation-${id}`,
 } = {}) {
   return normalizeGraphMessage({
     id,
     changeKey: `change-${id}`,
-    conversationId: `conversation-${id}`,
+    conversationId,
     internetMessageId: `<${id}@example.com>`,
     subject,
     from: { emailAddress: { address: from, name } },
@@ -880,4 +881,145 @@ test('qa-fix7 semantic search finds completed patch tickets and HCI license inci
 
   const incident = service.search('jm@example.com', 'HCI 라이선스 장애', { limit: 5 });
   assert.deepEqual(incident.results.map((item) => item.message.id), ['hci-license-incident']);
+});
+
+test('#99: seven synthetic stored AI missing-link shapes preserve AI and reconcile deterministically', async (t) => {
+  const fixture = await storedAiFixture(t);
+  const { store, mailbox, service } = fixture;
+  const bracketCases = [
+    [19, '[North Alias] Update', 'confirmed'],
+    [20, 'RE: ［  NORTH   ALIAS ］ Update', 'confirmed'],
+    [28, '[North Alias invoice] Update', 'unassigned'],
+    [29, '[North Alias] [South Alias] Update', 'review_required'],
+  ];
+  for (const [row, subject] of bracketCases) {
+    const id = `shape-${row}`;
+    fixture.addAi({ id, subject, body: 'Details attached.' }, 0.92);
+    const previous = fixture.read(id);
+    const legacy = { ...previous, projectResolution: 'candidate', projectCandidate: {
+      source: 'subject-bracket', label: 'Synthetic legacy tag', confidence: 0.72,
+    } };
+    store.savePrecisionClassification(mailbox.id, id, { ...legacy, fingerprint: classificationFingerprint(legacy) });
+  }
+  fixture.addAi({ id: 'shape-21', subject: 'Synthetic status update', body: 'Details attached.', conversationId: 'north-thread' }, 0.92);
+  fixture.addAi({ id: 'shape-22', subject: 'Synthetic status update', body: 'S/N: XZ-123456' }, 0.92);
+  fixture.addAi({ id: 'shape-23', subject: 'Synthetic status update', body: 'Details attached.', conversationId: 'mixed-thread' }, 0.92);
+  for (const row of [21, 22, 23]) assert.equal(fixture.read(`shape-${row}`).projectResolution, 'unassigned');
+
+  const north = fixture.register({ name: 'North Platform', aliases: ['North Alias'] });
+  const south = fixture.register({ name: 'South Platform', aliases: ['South Alias'] });
+  for (const [id, alias, conversationId] of [
+    ['north-anchor', 'North Alias', 'north-thread'],
+    ['mixed-north', 'North Alias', 'mixed-thread'],
+    ['mixed-south', 'South Alias', 'mixed-thread'],
+  ]) fixture.addAi({ id, subject: `[${alias}] Update`, body: 'Serial number: XZ-123456', conversationId }, 0.92);
+  const artifacts = frozenAiArtifacts(store);
+
+  for (const [row, , resolution] of bracketCases) {
+    const id = `shape-${row}`;
+    const before = fixture.read(id);
+    assert.equal(before.primaryProjectId, null);
+    assert.equal(before.projectCandidate.source, 'subject-bracket');
+    assert.deepEqual(service.classifyOne(mailbox.mailbox_key, id).classification, before);
+    const { classification } = fixture.reconcile(id);
+    assert.equal(classification.projectResolution, resolution);
+    assert.equal(classification.primaryProjectId, resolution === 'confirmed' ? north.id : null);
+    assertSameNonProjectFields(before, classification);
+    if (resolution === 'confirmed') assert.equal(validateClassificationEvidence(
+      classification, store.getMessage(mailbox.id, id)).ok, true);
+    assert.equal(fixture.reconcile(id).changed, false);
+  }
+
+  for (const [row, resolution, source] of [
+    [21, 'candidate', 'thread'], [22, 'candidate', 'serial'], [23, 'review_required', undefined],
+  ]) {
+    const id = `shape-${row}`;
+    const before = fixture.read(id);
+    assert.equal(before.primaryProjectId, null);
+    const options = { propagate: true, serialPeerIds: row === 22 ? ['north-anchor'] : [] };
+    const { classification } = service.reconcileStoredAiProject(mailbox.mailbox_key, id, options);
+    assert.equal(classification.projectResolution, resolution);
+    assert.equal(classification.primaryProjectId, null);
+    assert.equal(classification.projectCandidate.source, source);
+    if (source) {
+      assert.equal(classification.projectCandidate.sourceEvidence.sourceMessageId, 'north-anchor');
+      assert.equal(classification.projectCandidate.projectId, north.id);
+    } else {
+      assert.deepEqual(classification.projectCandidate.matches.map(({ projectId }) => projectId), [north.id, south.id]);
+    }
+    assertSameNonProjectFields(before, classification);
+    assert.equal(service.reconcileStoredAiProject(mailbox.mailbox_key, id, options).changed, false);
+  }
+  const manual = service.correct(mailbox.mailbox_key, 'shape-21', {
+    clearProject: true, reasonCode: 'synthetic-manual-clear', savedAt: '2026-08-30T00:50:00.000Z',
+  }).classification;
+  assert.deepEqual(service.reconcileStoredAiProject(mailbox.mailbox_key, 'shape-21', { propagate: true }),
+    { classification: manual, changed: false });
+  assert.deepEqual(frozenAiArtifacts(store), artifacts);
+});
+
+test('#97: sync previews, registers missing Notion keys and keeps bindings through key drift', async (t) => {
+  const fixture = await storedAiFixture(t);
+  const { mailbox, store } = fixture;
+  const existing = fixture.register({ name: 'Existing Project', projectKey: '11111111222233334444555555555555',
+    aliases: ['Existing Alias'], createdBy: 'import' });
+  const snapshot = [
+    { sourceId: '11111111-2222-3333-4444-555555555555', projectKey: 'SYN-001', name: 'External Name' },
+    { sourceId: '22222222-2222-3333-4444-555555555555', projectKey: 'SYN-002', name: 'New Project' },
+  ];
+  const sync = (rows, options) => fixture.service.syncNotionProjectKeys(mailbox.mailbox_key, rows, options);
+  const before = totalChanges(store);
+  assert.deepEqual(sync(snapshot).projects.map(({ action }) => action), ['update_key', 'create']);
+  assert.equal(totalChanges(store), before);
+  assert.equal(sync(snapshot, { apply: true }).applied, true);
+  assert.deepEqual(store.getProject(mailbox.id, existing.id).aliases, ['Existing Alias']);
+  assert.equal(store.getProject(mailbox.id, existing.id).name, 'Existing Project');
+  assert.equal(store.getProject(mailbox.id, existing.id).projectKey, 'syn-001');
+  fixture.reopen();
+  assert.deepEqual(sync(snapshot).projects.map(({ action }) => action), ['bind', 'bind']);
+  const drift = [{ ...snapshot[0], projectKey: 'SYN-003' }, snapshot[1]];
+  assert.equal(sync(drift, { apply: true }).projects[0].projectId, existing.id);
+  assert.equal(fixture.store.getProject(mailbox.id, existing.id).projectKey, 'syn-003');
+  assert.throws(() => sync([{ ...snapshot[0], projectKey: 'SYN-002' }], { apply: true }), /Conflicting/);
+  assert.throws(() => sync([snapshot[0], { ...snapshot[1], projectKey: 'syn-001' }], { apply: true }), /Ambiguous/);
+  assert.equal(fixture.store.getProject(mailbox.id, existing.id).projectKey, 'syn-003');
+  const manual = fixture.register({ name: 'Manual Project', projectKey: 'manual-key' });
+  const manualPage = { sourceId: '33333333-2222-3333-4444-555555555555', projectKey: 'MANUAL-KEY',
+    name: 'External Name for Manual Project' };
+  assert.equal(sync([manualPage], { apply: true }).projects[0].projectId, manual.id);
+  assert.throws(() => sync([{ ...manualPage, projectKey: 'new-manual-key' }], { apply: true }), /user-owned/);
+  assert.equal(fixture.store.getProject(mailbox.id, manual.id).projectKey, 'manual-key');
+  assert.throws(() => sync([{ ...snapshot[0], projectKey: snapshot[1].sourceId }, snapshot[1]]), /Ambiguous/);
+});
+
+test('#97: propagation rejects cross-mailbox and quoted serials and abstains on a conflicting thread', async (t) => {
+  const fixture = await storedAiFixture(t);
+  const { service, mailbox, store } = fixture;
+  fixture.register({ name: 'North Platform' });
+  fixture.register({ name: 'South Platform' });
+  fixture.addAi({ id: 'anchor', subject: '[North Platform] Shipment update',
+    body: 'Serial number: XJ-123456', conversationId: 'shared-thread' }, 0.92);
+  fixture.addAi({ id: 'direct-conflict', subject: '[South Platform] Shipment update',
+    body: 'Shipment is ready.', conversationId: 'shared-thread' }, 0.92);
+  const foreign = store.ensureMailbox({ key: 'foreign@example.com' });
+  const folder = store.ensureFolder({ mailboxId: foreign.id, graphId: 'inbox', displayName: 'Inbox' });
+  service.createProject(foreign.mailbox_key, { name: 'North Platform' }, { reclassify: false });
+  seedAcceptedAi(store, service, foreign, folder, graphMessage({
+    id: 'foreign-anchor', subject: '[North Platform] Shipment update', body: 'S/N: XJ-123456',
+  }), 0.92);
+  fixture.addAi({ id: 'target', subject: 'Shipment status update', body: 'S/N: XJ-123456' }, 0.92);
+  fixture.addAi({ id: 'quoted-target', subject: 'Shipment status update',
+    body: 'Received.\n\n-----Original Message-----\nS/N: XJ-123456' }, 0.92);
+  const decisions = [
+    ['target', ['foreign-anchor'], 'unassigned'],
+    ['quoted-target', ['anchor'], 'unassigned'],
+    ['direct-conflict', [], 'review_required'],
+  ];
+  for (const [id, serialPeerIds, resolution] of decisions) {
+    const { classification } = service.reconcileStoredAiProject(mailbox.mailbox_key, id, {
+      propagate: true, serialPeerIds,
+    });
+    assert.equal(classification.primaryProjectId, null);
+    assert.equal(classification.projectResolution, resolution);
+  }
 });
