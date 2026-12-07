@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { diagnoseProjectRegistry } from '../src/domain/project-registry-diagnostic.js';
+import { diagnoseProjectRegistry, planNotionProjectSync } from '../src/domain/project-registry-diagnostic.js';
 import { diagnoseProjectRegistryFile } from '../scripts/diagnose-project-registry.mjs';
 
 const uuid = '11111111-2222-3333-4444-555555555555';
@@ -162,4 +162,28 @@ test('CLI reads only an explicit pinned projection, writes nothing and redacts e
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('planNotionProjectSync rejects UUID-equivalent keys before writes and allows self-normalization', () => {
+  const pageA = 'aaaaaaaa-2222-3333-4444-555555555555';
+  const pageB = 'bbbbbbbb-2222-3333-4444-555555555555';
+  const sharedUuid = 'cccccccc-2222-3333-4444-555555555555';
+  const sharedCompact = sharedUuid.replace(/-/g, '');
+  assert.throws(() => planNotionProjectSync([
+    { sourceId: pageA, projectKey: sharedUuid, name: 'Alpha' },
+    { sourceId: pageB, projectKey: sharedCompact, name: 'Beta' },
+  ], [], {}), /Ambiguous Notion project identity/);
+  assert.throws(() => planNotionProjectSync([
+    { sourceId: pageB, projectKey: sharedCompact, name: 'Beta' },
+  ], [{ id: 1, projectKey: sharedUuid, status: 'active', createdBy: 'user' }], {}), /Ambiguous Notion project identity/);
+  assert.throws(() => planNotionProjectSync([
+    { sourceId: pageA, projectKey: sharedCompact, name: 'Alpha' },
+  ], [
+    { id: 1, projectKey: 'alpha-key', status: 'active', createdBy: 'import' },
+    { id: 2, projectKey: sharedUuid, status: 'active', createdBy: 'import' },
+  ], { [pageA.replace(/-/g, '')]: 1 }), /Ambiguous Notion project identity/);
+  assert.equal(planNotionProjectSync([
+    { sourceId: pageA, projectKey: sharedUuid, name: 'Alpha' },
+  ], [{ id: 1, projectKey: sharedCompact, status: 'active', createdBy: 'import' }],
+  { [pageA.replace(/-/g, '')]: 1 })[0].action, 'update_key');
 });

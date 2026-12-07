@@ -90,14 +90,16 @@ export function planNotionProjectSync(notionProjects, miProjects, bindings) {
     throw new Error('Invalid Notion project key.');
   }
   const pageIds = new Set(incoming.map(({ sourceId }) => sourceId));
-  if (incoming.some(({ sourceId, projectKey }) => {
+  const keyIdentity = (key) => uuidValue(key) ?? key;
+  const incomingKeyIds = incoming.map(({ projectKey }) => keyIdentity(projectKey)).filter(Boolean);
+  if (new Set(incomingKeyIds).size !== incomingKeyIds.length || incoming.some(({ sourceId, projectKey }) => {
     const keyId = uuidValue(projectKey);
     return keyId !== sourceId && pageIds.has(keyId);
   })) throw new Error('Ambiguous Notion project identity.');
   const diagnosis = diagnoseProjectRegistry({ notionProjects: incoming, miProjects });
   if (diagnosis.counts.ambiguous) throw new Error('Ambiguous Notion project identity.');
   const claimed = new Set();
-  return diagnosis.projects.map((row, i) => {
+  const plans = diagnosis.projects.map((row, i) => {
     const { sourceId, projectKey } = row;
     const matchedId = row.miProjects[0]?.id;
     const boundId = bindings[sourceId];
@@ -116,4 +118,16 @@ export function planNotionProjectSync(notionProjects, miProjects, bindings) {
     if (existing.createdBy !== 'import') throw new Error('Notion sync cannot replace a user-owned project key.');
     return { action: 'update_key', sourceId, projectKey, existing };
   });
+  const projectedKeys = new Map(miProjects.map((p) => [p.id, keyIdentity(p.projectKey)]));
+  for (const plan of plans) {
+    if (plan.action === 'update_key') projectedKeys.set(plan.existing.id, keyIdentity(plan.projectKey));
+  }
+  const finalKeyIds = [
+    ...projectedKeys.values(),
+    ...plans.filter((p) => p.action === 'create').map((p) => keyIdentity(p.projectKey)),
+  ];
+  if (new Set(finalKeyIds).size !== finalKeyIds.length) {
+    throw new Error('Ambiguous Notion project identity.');
+  }
+  return plans;
 }
