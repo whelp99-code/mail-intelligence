@@ -1902,12 +1902,17 @@ export function reconcileStoredAiProjectDecision({ message, classification, proj
   // Match the existing SQLite projection, which stores a missing candidate as {}.
   next.projectCandidate ??= {};
   next.operational = deriveOperationalClassification(next);
-  next.fingerprint = classificationFingerprint(next);
-  // Existing fingerprints can reflect transient AI inputs not present on the reloaded row.
-  return next.fingerprint === classificationFingerprint(classification)
+  // Compare the same persisted shape on both sides. The original fingerprint can
+  // include transient AI inputs that are unavailable after reloading the row.
+  const fingerprint = classificationFingerprint(next);
+  const previousFingerprint = classificationFingerprint({
+    ...classification,
+    projectCandidate: classification.projectCandidate ?? {},
+  });
+  return fingerprint === previousFingerprint
     && next.source === classification.source && next.correctedAt === classification.correctedAt
     && next.projectName === classification.projectName && next.projectKey === classification.projectKey
-    ? classification : next;
+    ? classification : { ...next, fingerprint };
 }
 
 export function classifyMessages(messages = [], options = {}) {

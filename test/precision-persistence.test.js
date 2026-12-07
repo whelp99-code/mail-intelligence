@@ -11,6 +11,7 @@ import { WorkLinkService } from '../src/application/work-links.js';
 import { subjectTokens } from '../src/domain/correction-generalization.js';
 import { normalizeGraphMessage } from '../src/domain/mail-normalizer.js';
 import {
+  classificationFingerprint,
   classifyMessage,
   EVIDENCE_NORMALIZATION_VERSION,
   PROJECT_REVIEW_REASONS,
@@ -361,6 +362,32 @@ test('selected stored AI reconciliation persists an exact registry link that def
   const stableChanges = totalChanges(fixture.store);
   assert.deepEqual(fixture.reconcile(id), { classification: after, changed: false });
   assert.equal(totalChanges(fixture.store), stableChanges, 'unchanged decisions do not rewrite the row or history');
+});
+
+test('unchanged stored AI project preserves its original fingerprint and history', async (t) => {
+  const fixture = await storedAiFixture(t);
+  const id = 'already-unassigned';
+  fixture.addAi({ id, subject: 'Follow-up', body: 'Thank you for the update.' });
+  const saved = fixture.read(id);
+  assert.equal(saved.projectResolution, 'unassigned');
+  assert.notEqual(saved.fingerprint, classificationFingerprint(saved));
+  const initialWrites = totalChanges(fixture.store);
+  assert.deepEqual(fixture.reconcile(id), { classification: saved, changed: false });
+  assert.equal(totalChanges(fixture.store), initialWrites);
+
+  // Older rows can encode a missing candidate as JSON null instead of {}.
+  fixture.store.db.prepare('UPDATE precision_classifications SET project_candidate_json = ? WHERE message_id = ?')
+    .run(JSON.stringify(null), saved.databaseMessageId);
+  fixture.reopen('2026-08-31T01:00:00.000Z');
+
+  const inputs = replayInputs(fixture, id);
+  assert.equal(inputs.classification.projectCandidate, null);
+  const history = fixture.store.getPrecisionEvents(fixture.mailbox.id, id);
+  const writes = totalChanges(fixture.store);
+  assert.strictEqual(reconcileStoredAiProjectDecision(inputs), inputs.classification);
+  assert.deepEqual(fixture.reconcile(id), { classification: inputs.classification, changed: false });
+  assert.equal(totalChanges(fixture.store), writes);
+  assert.deepEqual(fixture.store.getPrecisionEvents(fixture.mailbox.id, id), history);
 });
 
 test('selected reconciliation abstains on conflicting, weak, archived and quoted-only project signals', async (t) => {
