@@ -10,6 +10,7 @@ import {
   deriveOperationalClassification,
   operationalSummary,
 } from './operational-classification.js';
+import { isWorkLinkDerivedClassification } from './work-link-projection.js';
 
 export const PRECISION_CLASSIFICATION_VERSION = 'precision-classification-v1.2.2-fix13';
 export const EVIDENCE_NORMALIZATION_VERSION = 'exact-source-span-v1';
@@ -1807,13 +1808,13 @@ export function applyPrecisionCorrection(classification, correction) {
   return next;
 }
 
-export function refreshProjectResolution(classification, rules) {
+function withProjectResolution(classification, rules) {
   const projectReasons = new Set(PROJECT_REVIEW_REASONS);
   const reviewReasons = unique([
     ...(classification.reviewReasons || []).filter((reason) => !projectReasons.has(reason)),
     ...(rules.reviewReasons || []).filter((reason) => projectReasons.has(reason)),
   ]);
-  const next = {
+  return {
     ...classification,
     primaryProjectId: rules.primaryProjectId,
     projectResolution: rules.projectResolution,
@@ -1821,14 +1822,118 @@ export function refreshProjectResolution(classification, rules) {
     evidence: { ...classification.evidence, project: rules.evidence.project },
     confidence: { ...classification.confidence, project: rules.confidence.project },
     reviewReasons,
-    reviewStatus: classification.reviewStatus === 'corrected' ? 'corrected'
-      : classification.workState === 'review_required' || rules.projectResolution === 'review_required'
-        || (classification.reviewStatus === 'review_required' && reviewReasons.length) ? 'review_required' : 'auto',
-    analyzedAt: rules.analyzedAt,
   };
+}
+
+const LLM_REVIEW_CONFIDENCE_THRESHOLD = 0.55;
+
+function reconciledReviewStatus(classification, next) {
+  if (['corrected', 'confirmed'].includes(classification.reviewStatus)) return classification.reviewStatus;
+  if (classification.workState === 'review_required' || next.projectResolution === 'review_required') {
+    return 'review_required';
+  }
+  const hasLowAiConfidence = ['workState', 'nextActor', 'priority'].some((field) => {
+    const score = classification.confidence?.[field];
+    return Number.isFinite(score) && score < LLM_REVIEW_CONFIDENCE_THRESHOLD;
+  });
+  if (hasLowAiConfidence) return 'review_required';
+  const projectReasons = new Set(PROJECT_REVIEW_REASONS);
+  const hadProjectReview = classification.projectResolution === 'review_required'
+    || (classification.reviewReasons || []).some((reason) => projectReasons.has(reason));
+  if (classification.reviewStatus === 'review_required' && !hadProjectReview) {
+    return 'review_required';
+  }
+  if (!['ai', 'hybrid'].includes(classification.source)
+    && classification.reviewStatus === 'review_required' && next.reviewReasons.length) {
+    return 'review_required';
+  }
+  return 'auto';
+}
+
+export function refreshProjectResolution(classification, rules) {
+  const next = withProjectResolution(classification, rules);
+  next.reviewStatus = reconciledReviewStatus(classification, next);
+  next.analyzedAt = rules.analyzedAt;
   next.operational = deriveOperationalClassification(next);
   next.fingerprint = classificationFingerprint(next);
   return next;
+}
+
+/** Project-only decision for a stored AI classification and frozen, mailbox-scoped inputs. */
+export function reconcileStoredAiProjectDecision({ message, classification, projects, correction = null }) {
+  if (!message?.id || message.deletedAt || classification?.messageId !== message.id
+    || (correction?.messageId && correction.messageId !== message.id)) {
+    throw new Error('Project reconciliation requires matching active stored message inputs.');
+  }
+  if (!classification.provider || classification.provider === 'rules' || isWorkLinkDerivedClassification(classification)
+    || !(['ai', 'hybrid'].includes(classification.source) || (classification.source === 'user-corrected' && correction))) {
+    throw new Error('Project reconciliation requires an AI-backed classification.');
+  }
+  if (!Array.isArray(projects)) throw new Error('Project reconciliation requires a scoped project registry.');
+  const registry = new Map();
+  for (const project of projects) {
+    if (!Number.isSafeInteger(project?.id) || project.id < 1 || registry.has(project.id)) {
+      throw new Error('Project reconciliation requires unique registry IDs.');
+    }
+    registry.set(project.id, project);
+  }
+
+  const overrides = correction?.overrides || {};
+  const projectOverrides = Object.fromEntries(['primaryProjectId', 'projectResolution', 'projectCandidate']
+    .filter((field) => Object.hasOwn(overrides, field)).map((field) => [field, overrides[field]]));
+  let next;
+  if (Object.keys(projectOverrides).length) {
+    if (!correction.savedAt) throw new Error('Project reconciliation requires dated correction provenance.');
+    // Only project overrides are reapplied; keep all other parts of the saved classification.
+    const corrected = applyPrecisionCorrection(classification, { ...correction, overrides: projectOverrides });
+    next = {
+      ...classification,
+      ...projectOverrides,
+      evidence: corrected.evidence,
+      confidence: corrected.confidence,
+      source: corrected.source,
+      correctedAt: corrected.correctedAt,
+      reviewStatus: corrected.reviewStatus,
+      reviewReasons: corrected.reviewReasons,
+    };
+  } else {
+    const resolved = resolveProject(message, projects);
+    // Conflicts abstain; order the retained evidence by registry ID, never by score.
+    resolved.projectCandidate?.matches?.sort((left, right) => left.projectId - right.projectId);
+    const metadata = projectResolutionMetadata(message, resolved, classification.workState);
+    if (resolved.projectResolution === 'confirmed' && !metadata.evidence) {
+      throw new Error('Project reconciliation requires exact source evidence to confirm a project.');
+    }
+    next = withProjectResolution(classification, {
+      ...resolved,
+      evidence: { project: metadata.evidence },
+      confidence: { project: metadata.confidence },
+      reviewReasons: metadata.reviewReasons,
+    });
+    // Recompute reviewStatus when project conflict reasons clear, preserving independent review needs.
+    next.reviewStatus = reconciledReviewStatus(classification, next);
+  }
+
+  const project = registry.get(next.primaryProjectId);
+  if (next.primaryProjectId != null && (!project || (project.status || 'active') !== 'active')) {
+    throw new Error('Project reconciliation requires an active project in the scoped registry.');
+  }
+  next.projectName = project?.name || '';
+  next.projectKey = project?.projectKey || project?.project_key || '';
+  // Match the existing SQLite projection, which stores a missing candidate as {}.
+  next.projectCandidate ??= {};
+  next.operational = deriveOperationalClassification(next);
+  // Compare the same persisted shape on both sides. The original fingerprint can
+  // include transient AI inputs that are unavailable after reloading the row.
+  const fingerprint = classificationFingerprint(next);
+  const previousFingerprint = classificationFingerprint({
+    ...classification,
+    projectCandidate: classification.projectCandidate ?? {},
+  });
+  return fingerprint === previousFingerprint
+    && next.source === classification.source && next.correctedAt === classification.correctedAt
+    && next.projectName === classification.projectName && next.projectKey === classification.projectKey
+    ? classification : { ...next, fingerprint };
 }
 
 export function classifyMessages(messages = [], options = {}) {

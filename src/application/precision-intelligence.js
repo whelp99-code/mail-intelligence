@@ -15,6 +15,7 @@ import {
   applyPrecisionCorrection,
   classifyMessage,
   normalizePrecisionCorrection,
+  reconcileStoredAiProjectDecision,
   refreshProjectResolution,
   precisionSummary as summarizeClassifications,
 } from '../domain/precision-classifier.js';
@@ -98,6 +99,30 @@ export class PrecisionIntelligenceService {
     const saved = this.store.savePrecisionClassification(mailbox.id, message.id, evaluated.classification);
     return { automatic: evaluated.automatic, correction: evaluated.correction, classification: saved,
       changed: !evaluated.previous || evaluated.previous.fingerprint !== saved.fingerprint };
+  }
+
+  /** Explicitly reconcile one existing AI-backed row; never create a mailbox or analyze mail. */
+  reconcileStoredAiProject(mailboxUser, messageId) {
+    if (typeof mailboxUser !== 'string' || !mailboxUser.trim()
+      || typeof messageId !== 'string' || !messageId.trim()) {
+      throw new Error('Project reconciliation requires an explicit mailbox and message ID.');
+    }
+    const mailbox = this.store.getMailbox(mailboxKey(mailboxUser));
+    if (!mailbox) throw new Error('Project reconciliation requires an existing mailbox.');
+    return this.store.transaction(() => {
+      const message = this.store.getMessage(mailbox.id, messageId);
+      if (!message || message.deletedAt) throw new Error('Project reconciliation requires an active stored message.');
+      const previous = this.store.getPrecisionClassification(mailbox.id, messageId);
+      if (!previous) throw new Error('Project reconciliation requires an AI-backed classification.');
+      const next = reconcileStoredAiProjectDecision({
+        message,
+        classification: previous,
+        projects: this.store.listProjects(mailbox.id),
+        correction: this.store.getPrecisionCorrection(mailbox.id, messageId),
+      });
+      if (next === previous) return { classification: previous, changed: false };
+      return { classification: this.store.savePrecisionClassification(mailbox.id, messageId, next), changed: true };
+    });
   }
 
   evaluateOne(mailbox, message, options = {}) {
@@ -359,17 +384,22 @@ export class PrecisionIntelligenceService {
       const mailbox = this.ensureMailbox(mailboxUser);
       const message = this.store.getMessage(mailbox.id, failure.messageId);
       if (!message) continue;
-      const rules = this.rulesClassification(mailboxUser, message);
-      const labeled = labelLlmFailure(rules, failure);
-      const policy = this.matchingPolicy(mailbox.id, message);
-      const finalClassification = policy ? applyLearnedPolicy(labeled, policy) : labeled;
-      const saved = this.store.savePrecisionClassification(mailbox.id, message.id, finalClassification);
+      const { saved, fallback } = this.store.transaction(() => {
+        if (this.store.getPrecisionCorrection(mailbox.id, message.id)) {
+          return { saved: this.store.getPrecisionClassification(mailbox.id, message.id) };
+        }
+        const rules = this.rulesClassification(mailboxUser, message);
+        const fallback = labelLlmFailure(rules, failure);
+        const policy = this.matchingPolicy(mailbox.id, message);
+        const finalClassification = policy ? applyLearnedPolicy(fallback, policy) : fallback;
+        return { saved: this.store.savePrecisionClassification(mailbox.id, message.id, finalClassification), fallback };
+      });
       this.store.saveAnalysis(mailbox.id, message.id, `${llmCacheKey(message, meta)}::failed`, {
-        source: 'rules-fallback',
+        source: fallback ? 'rules-fallback' : 'ai',
         provider: meta.provider || '',
         model: meta.model || '',
         promptVersion: meta.promptVersion || '',
-        status: labeled.legacyStatus || 'active',
+        status: fallback?.legacyStatus || 'active',
         confidence: null,
         summary: [failure.message || failure.code || 'llm-failed'],
         evidenceItems: [],

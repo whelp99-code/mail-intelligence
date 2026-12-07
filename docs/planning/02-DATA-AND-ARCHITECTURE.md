@@ -628,6 +628,30 @@ A user can:
 
 The correction does not directly mutate a hidden model. It creates versioned learning input and policy candidates.
 
+### 6.5 Selected stored AI reconciliation (#97/#99)
+
+`PrecisionIntelligenceService.reconcileStoredAiProject(mailboxUser, messageId)` is an
+explicit application call, not part of GET, sync, force classification, or an HTTP
+route. It selects one existing mailbox-scoped AI-backed classification. Rules-only,
+deleted, or WorkLink-projected rows without intact AI provenance are not eligible.
+The call uses the active registry and exact subject/current-body evidence, with
+explicit project set/clear taking precedence over automated proposals.
+
+`reconcileStoredAiProjectDecision({ message, classification, projects, correction })`
+is the same label-free, write-free decision for frozen, mailbox-scoped replay inputs.
+Only a changed derived classification is saved in the existing history. The
+original AI analysis time, provider/model/prompt and observations are retained.
+
+A late AI rejection for a corrected message records a separate error receipt and
+rejected observation and still counts as a rejection. It does not change the
+current classification, its history, or the original AI artifacts. Uncorrected
+messages retain the labeled rules fallback (REQ-INT-010, REQ-KNOW-011).
+
+There is no schema migration or default enablement to roll back. The synthetic
+SQLite/reopen checks in `test/precision-persistence.test.js` cover REQ-INT-011,
+REQ-PROJ-001–004 and REQ-KNOW-004–006/011–014 at this boundary; they do not
+substitute for fixed-cohort evaluation.
+
 ---
 
 ## 7. Work-item extraction and lifecycle
