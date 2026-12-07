@@ -34,24 +34,19 @@ export async function classifyPrecisionBatch({
   const accepted = [];
   const rejected = [];
   for (const batch of chunks(messages.filter((message) => message?.id), safeBatch)) {
-    let raw = '';
-    let executionModel = model;
+    let execution;
     try {
-      const execution = await runProvider(buildPrecisionLlmPrompt(batch, { promptVersion }), batch);
-      raw = typeof execution === 'string' ? execution : execution?.text;
-      executionModel = execution?.model || model;
+      execution = await runProvider(buildPrecisionLlmPrompt(batch, { promptVersion }), batch);
     } catch (error) {
-      rejected.push(...batch.map((message) => failure(message, error)));
+      const analyzedAt = now();
+      rejected.push(...batch.map((message) => ({ ...failure(message, error), analyzedAt })));
       continue;
     }
+    const raw = typeof execution === 'string' ? execution : execution?.text;
+    const metadata = { provider, model: execution?.model || model, promptVersion, analyzedAt: now() };
     const parsed = parsePrecisionLlmResponse(raw, batch);
-    accepted.push(...parsed.accepted.map((item) => ({
-      ...item,
-      provider,
-      model: executionModel,
-      promptVersion,
-    })));
-    rejected.push(...parsed.rejected);
+    accepted.push(...parsed.accepted.map((item) => ({ ...item, ...metadata })));
+    rejected.push(...parsed.rejected.map((item) => ({ ...item, ...metadata })));
   }
   return {
     provider,

@@ -628,6 +628,24 @@ A user can:
 
 The correction does not directly mutate a hidden model. It creates versioned learning input and policy candidates.
 
+The precision correction path applies its existing bounded learning policy within
+the mailbox. Version 2 requires the same sender and prefers an exact thread match
+over a subject-only match. Across threads it compares distinct normalized subject
+tokens and requires at least two shared tokens, a majority of the shorter template
+and at least half of the longer one. Direct per-message corrections take precedence.
+The derived classification records the source mail, policy revision, and matching
+algorithm version. A policy revision re-evaluates the matching scope of the previous
+and current policy within the same bounds. Existing projections are recalculated
+when reclassified. The change uses the existing SQLite schema and policy history
+tables (REQ-KNOW-006, REQ-KNOW-008–010).
+
+Precision OAuth classification requires the exact environment value
+`MAIL_INTELLIGENCE_ALLOW_EXTERNAL_AI=1` and current mail-data policy consent.
+Each provider batch records the executed model and analysis time in its precision
+projection, analysis and observation. Model changes select uncached candidates
+for the new model. The synthetic OAuth API and correction generalization tests
+exercise these contracts against temporary databases.
+
 ### 6.5 Selected stored AI reconciliation (#97/#99)
 
 `PrecisionIntelligenceService.reconcileStoredAiProject(mailboxUser, messageId)` is an

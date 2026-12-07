@@ -34,3 +34,13 @@ test('발송 게이트가 명시적으로 열린 경우에만 Mail.Send scope를
   assert.doesNotThrow(() => assertCapability(policy, 'send'));
   assert.match(delegatedScopesForPolicy(policy), /Mail\.Send/);
 });
+
+test('external AI requires the exact operator enable value', () => {
+  for (const flag of [undefined, '0', 'true', 'yes', 'on', ' 1 ']) {
+    const policy = getSafetyPolicy({ MAIL_INTELLIGENCE_ALLOW_EXTERNAL_AI: flag });
+    assert.equal(publicCapabilities(policy).externalAi, false);
+  }
+  const policy = getSafetyPolicy({ MAIL_INTELLIGENCE_ALLOW_EXTERNAL_AI: '1' });
+  assert.equal(publicCapabilities(policy).externalAi, true);
+  assert.doesNotThrow(() => assertCapability(policy, 'externalAi'));
+});

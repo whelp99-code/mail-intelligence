@@ -4,8 +4,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { classifyPrecisionBatch } from '../src/application/llm-precision.js';
 import { PrecisionIntelligenceService } from '../src/application/precision-intelligence.js';
 import {
+  CORRECTION_GENERALIZATION_VERSION,
   LEARNING_MATCH_THRESHOLD,
   learningScore,
   policyMatches,
@@ -83,6 +85,15 @@ test('sender and template similarity is stricter than a shared sender alone', ()
   assert.equal(policyMatches(sameThread, policy), true);
   assert.equal(policyMatches(unrelatedSubject, policy), false);
   assert.equal(policyMatches(otherSender, policy), false);
+  assert.equal(policyMatches({
+    ...similar, subject: 'Fwd: RE: GS인증 기능정리',
+  }, policy), true);
+  assert.equal(policyMatches({
+    ...similar, subject: 'GS인증 운영 지원 주간 행사 기능정리',
+  }, policy), false);
+  assert.equal(policyMatches({
+    ...similar, subject: 'GS인증 운영 안내',
+  }, { ...policy, subjectTokens: ['gs인증', 'gs인증'] }), false);
 });
 
 test('a precision correction is recorded as feedback and applied to similar mail only', async () => {
@@ -144,13 +155,35 @@ test('a precision correction is recorded as feedback and applied to similar mail
       nextActor: 'external_party',
       priority: 'low',
       reasonCode: 'already-set',
+      savedAt: '2026-09-28T01:01:00.000Z',
       note: '이 메일은 직접 보정이 있다',
     });
+    const unrelated = ['greeting-mail', 'other-sender'];
+    const snapshot = (id) => service.getClassification('jm@example.com', id);
+    const unrelatedBefore = unrelated.map(snapshot);
+    const explicitBefore = snapshot('already-corrected');
+    const aiMessage = store.getMessage(mailbox.id, 'similar-mail');
+    const aiRun = await classifyPrecisionBatch({
+      messages: [aiMessage],
+      provider: 'xai-grok-oauth',
+      model: 'configured-grok',
+      now: () => '2026-09-28T00:59:00.000Z',
+      runProvider: async () => ({
+        model: 'executed-grok',
+        text: JSON.stringify({ messages: [{
+          id: aiMessage.id, workState: 'waiting', nextActor: 'external_party', priority: 'low',
+          confidence: 0.93, evidence: aiMessage.body, rationale: 'Synthetic model output.',
+        }] }),
+      }),
+    });
+    assert.equal(service.acceptLlmObservations('jm@example.com', aiRun.accepted, aiRun).accepted.length, 1);
+
     const result = service.correct('jm@example.com', 'source-mail', {
       workState: 'action_required',
       nextActor: 'me',
       priority: 'high',
       reasonCode: 'my-action',
+      savedAt: '2026-09-28T01:02:00.000Z',
       note: '현재 메일의 명시적 요청이다',
     });
     assert.equal(result.classification.workState, 'action_required');
@@ -170,7 +203,34 @@ test('a precision correction is recorded as feedback and applied to similar mail
     assert.equal(similar.priority, 'high');
     assert.equal(similar.source, 'hybrid');
     assert.equal(similar.reviewStatus, 'auto');
-    assert.ok(similar.reviewReasons.some((reason) => reason.startsWith('learned-policy:')));
+    assert.ok(similar.reviewReasons.includes(
+      `learned-policy:${result.learningPolicy.id}@1:${CORRECTION_GENERALIZATION_VERSION}`,
+    ));
+    assert.equal(similar.evidence.workState.sourceMessageId, 'source-mail');
+    assert.equal(similar.provider, 'xai-grok-oauth');
+    assert.equal(similar.model, 'executed-grok');
+    assert.equal(similar.analyzedAt, aiRun.analyzedAt);
+    assert.deepEqual(unrelated.map(snapshot), unrelatedBefore);
+    assert.deepEqual(snapshot('already-corrected'), explicitBefore);
+
+    const revised = service.correct('jm@example.com', 'source-mail', {
+      workState: 'action_required', nextActor: 'me', priority: 'normal',
+      reasonCode: 'revised-action', savedAt: '2026-09-28T01:05:00.000Z',
+    });
+    assert.equal(revised.learningPolicy.id, result.learningPolicy.id);
+    assert.equal(revised.learningPolicy.policyVersion, 2);
+    const revisedSimilar = snapshot('similar-mail');
+    assert.equal(revisedSimilar.classification.priority, 'normal');
+    assert.equal(revisedSimilar.classification.model, 'executed-grok');
+    assert.equal(revisedSimilar.classification.analyzedAt, aiRun.analyzedAt);
+    assert.ok(revisedSimilar.classification.reviewReasons.includes(
+      `learned-policy:${revised.learningPolicy.id}@2:${CORRECTION_GENERALIZATION_VERSION}`,
+    ));
+    assert.ok(revisedSimilar.events.some(({ snapshot: prior }) => prior.reviewReasons.includes(
+      `learned-policy:${revised.learningPolicy.id}@1:${CORRECTION_GENERALIZATION_VERSION}`,
+    )));
+    assert.deepEqual(unrelated.map(snapshot), unrelatedBefore);
+    assert.deepEqual(snapshot('already-corrected'), explicitBefore);
 
     const greeting = service.classifyOne('jm@example.com', 'greeting-mail').classification;
     assert.notEqual(greeting.workState, 'action_required');

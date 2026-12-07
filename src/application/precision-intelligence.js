@@ -156,6 +156,10 @@ export class PrecisionIntelligenceService {
     const projects = this.store.listProjects(mailbox.id);
     const mailboxAddresses = this.store.getMailboxSenderAliases(mailbox.id);
     const previous = this.store.getPrecisionClassification(mailbox.id, message.id);
+    const priorObservation = ['hybrid', 'user-corrected'].includes(previous?.source) && previous.provider !== 'rules'
+      && options.replaceAi !== true
+      ? this.store.getAcceptedPrecisionObservation(mailbox.id, message, previous)
+      : null;
     const keepAi = previous?.source === 'ai'
       && previous.provider
       && previous.provider !== 'rules'
@@ -172,6 +176,9 @@ export class PrecisionIntelligenceService {
         model: options.model || '',
         promptVersion: options.promptVersion,
       });
+    if (priorObservation) {
+      automatic = mergeLlmClassification(automatic, priorObservation, previous);
+    }
     if (keepAi && options.refreshProjects === true) {
       const rules = classifyMessage(message, { projects, mailboxAddress: mailbox.address || mailbox.mailbox_key,
         mailboxAddresses, now: options.now || this.now() });
@@ -285,23 +292,27 @@ export class PrecisionIntelligenceService {
         confidence: 1,
       };
     }
-    const savedCorrection = this.store.savePrecisionCorrection(mailbox.id, messageId, correction);
-    const message = this.store.getMessage(mailbox.id, messageId);
-    const feedback = this.recordCorrectionFeedback(mailbox.id, message, savedCorrection);
-    const policyInput = message ? policyFromCorrection(message, savedCorrection) : null;
-    const policy = policyInput ? this.store.saveLearningPolicy(mailbox.id, policyInput) : null;
-    const generalized = policy && message
-      ? this.applyPolicyToSimilar(mailboxUser, mailbox.id, message, policy)
-      : { applied: [], skippedExplicit: [], truncated: false };
-    const result = this.classifyOne(mailboxUser, messageId);
-    return {
-      correction: savedCorrection,
-      classification: result.classification,
-      events: this.store.getPrecisionEvents(mailbox.id, messageId),
-      feedback,
-      learningPolicy: policy,
-      generalized,
-    };
+    return this.store.transaction(() => {
+      const savedCorrection = this.store.savePrecisionCorrection(mailbox.id, messageId, correction);
+      const message = this.store.getMessage(mailbox.id, messageId);
+      const feedback = this.recordCorrectionFeedback(mailbox.id, message, savedCorrection);
+      const policyInput = message ? policyFromCorrection(message, savedCorrection) : null;
+      const previousPolicy = policyInput && this.store.listLearningPolicies(mailbox.id)
+        .find((item) => item.policyKey === policyInput.policyKey);
+      const policy = policyInput ? this.store.saveLearningPolicy(mailbox.id, policyInput) : null;
+      const generalized = policy && message
+        ? this.applyPolicyToSimilar(mailboxUser, mailbox.id, message, policy, previousPolicy)
+        : { applied: [], skippedExplicit: [], truncated: false };
+      const result = this.classifyOne(mailboxUser, messageId);
+      return {
+        correction: savedCorrection,
+        classification: result.classification,
+        events: this.store.getPrecisionEvents(mailbox.id, messageId),
+        feedback,
+        learningPolicy: policy,
+        generalized,
+      };
+    });
   }
 
   matchingPolicy(mailboxId, message) {
@@ -324,14 +335,15 @@ export class PrecisionIntelligenceService {
     });
   }
 
-  applyPolicyToSimilar(mailboxUser, mailboxId, message, policy) {
+  applyPolicyToSimilar(mailboxUser, mailboxId, message, policy, previousPolicy) {
     const candidates = this.store.listMessagesBySender(mailboxId, policy.senderEmail);
     const applied = [];
     const skippedExplicit = [];
     let considered = 0;
     for (const candidate of candidates) {
       if (!candidate?.id || candidate.id === message.id) continue;
-      if (!policyMatches(candidate, policy)) continue;
+      if (!policyMatches(candidate, policy)
+        && !(previousPolicy && policyMatches(candidate, previousPolicy))) continue;
       considered += 1;
       if (this.store.getPrecisionCorrection(mailboxId, candidate.id)) {
         skippedExplicit.push(candidate.id);
@@ -351,56 +363,49 @@ export class PrecisionIntelligenceService {
   acceptLlmObservations(mailboxUser, observations = [], meta = {}) {
     const accepted = [];
     const skipped = [];
+    const mailbox = this.ensureMailbox(mailboxUser);
     for (const observation of observations) {
-      const message = this.store.getMessage(this.ensureMailbox(mailboxUser).id, observation.messageId);
-      if (!message) {
-        skipped.push({ messageId: observation.messageId, reason: 'missing-message' });
-        continue;
-      }
-      const mailbox = this.ensureMailbox(mailboxUser);
-      if (this.store.getPrecisionCorrection(mailbox.id, message.id)) {
-        skipped.push({ messageId: message.id, reason: 'explicit-correction' });
-        continue;
-      }
-      const rules = this.rulesClassification(mailboxUser, message);
-      const merged = mergeLlmClassification(rules, observation, {
-        provider: meta.provider || observation.provider,
-        model: meta.model || observation.model,
-        promptVersion: meta.promptVersion || observation.promptVersion,
-        analyzedAt: meta.analyzedAt,
+      const result = this.store.transaction(() => {
+        const message = this.store.getMessage(mailbox.id, observation.messageId);
+        if (!message || message.deletedAt) return { reason: 'missing-message' };
+        if (this.store.getPrecisionCorrection(mailbox.id, message.id)) return { reason: 'explicit-correction' };
+        const previous = this.store.getPrecisionClassification(mailbox.id, message.id);
+        if (previous?.reviewStatus === 'confirmed') return { reason: 'confirmed-classification' };
+        const metadata = {
+          provider: observation.provider || meta.provider || 'unknown',
+          model: observation.model || meta.model || '',
+          promptVersion: observation.promptVersion || meta.promptVersion,
+          analyzedAt: observation.analyzedAt || meta.analyzedAt || this.now().toISOString(),
+        };
+        const rules = this.rulesClassification(mailboxUser, message);
+        const merged = mergeLlmClassification(rules, observation, metadata);
+        const policy = this.matchingPolicy(mailbox.id, message);
+        const finalClassification = policy ? applyLearnedPolicy(merged, policy) : merged;
+        const saved = this.store.savePrecisionClassification(mailbox.id, message.id, finalClassification);
+        this.store.saveAnalysis(mailbox.id, message.id, llmCacheKey(message, metadata), {
+          ...metadata,
+          source: 'ai',
+          status: observation.legacyStatus || 'active',
+          confidence: observation.confidence,
+          summary: [observation.rationale || observation.workState],
+          evidenceItems: [observation.evidence?.exactText || ''],
+          nextActions: [],
+          aiRationale: observation.rationale || '',
+        });
+        this.store.saveObservation(mailbox.id, message.id, {
+          ...metadata,
+          observationType: 'precision-classification',
+          value: { ...observation, messageRevision: message.changeKey || message.receivedAt || '' },
+          evidence: [observation.evidence?.exactText || ''],
+          source: 'ai',
+          confidence: observation.confidence,
+          reviewStatus: 'accepted',
+          createdAt: metadata.analyzedAt,
+        });
+        return { saved };
       });
-      const policy = this.matchingPolicy(mailbox.id, message);
-      const finalClassification = policy ? applyLearnedPolicy(merged, policy) : merged;
-      const saved = this.store.savePrecisionClassification(mailbox.id, message.id, finalClassification);
-      this.store.saveAnalysis(mailbox.id, message.id, llmCacheKey(message, meta), {
-        source: 'ai',
-        provider: meta.provider || observation.provider,
-        model: meta.model || observation.model,
-        promptVersion: meta.promptVersion || observation.promptVersion,
-        status: observation.legacyStatus || 'active',
-        confidence: observation.confidence,
-        summary: [observation.rationale || observation.workState],
-        evidenceItems: [observation.evidence?.exactText || ''],
-        nextActions: [],
-        aiRationale: observation.rationale || '',
-      });
-      this.store.saveObservation(mailbox.id, message.id, {
-        observationType: 'precision-classification',
-        value: {
-          workState: observation.workState,
-          nextActor: observation.nextActor,
-          priority: observation.priority,
-        },
-        evidence: [observation.evidence?.exactText || ''],
-        source: 'ai',
-        provider: meta.provider || observation.provider,
-        model: meta.model || observation.model,
-        promptVersion: meta.promptVersion || observation.promptVersion,
-        confidence: observation.confidence,
-        reviewStatus: 'accepted',
-        createdAt: meta.analyzedAt,
-      });
-      accepted.push(saved);
+      if (result.saved) accepted.push(result.saved);
+      else skipped.push({ messageId: observation.messageId, reason: result.reason });
     }
     return { accepted, skipped };
   }
@@ -410,10 +415,17 @@ export class PrecisionIntelligenceService {
     for (const failure of failures) {
       const mailbox = this.ensureMailbox(mailboxUser);
       const message = this.store.getMessage(mailbox.id, failure.messageId);
-      if (!message) continue;
+      if (!message || message.deletedAt) continue;
+      const metadata = {
+        provider: failure.provider || meta.provider || '',
+        model: failure.model || meta.model || '',
+        promptVersion: failure.promptVersion || meta.promptVersion || '',
+        analyzedAt: failure.analyzedAt || meta.analyzedAt,
+      };
       const { saved, fallback } = this.store.transaction(() => {
-        if (this.store.getPrecisionCorrection(mailbox.id, message.id)) {
-          return { saved: this.store.getPrecisionClassification(mailbox.id, message.id) };
+        const previous = this.store.getPrecisionClassification(mailbox.id, message.id);
+        if (this.store.getPrecisionCorrection(mailbox.id, message.id) || previous?.reviewStatus === 'confirmed') {
+          return { saved: previous };
         }
         const rules = this.rulesClassification(mailboxUser, message);
         const fallback = labelLlmFailure(rules, failure);
@@ -421,11 +433,9 @@ export class PrecisionIntelligenceService {
         const finalClassification = policy ? applyLearnedPolicy(fallback, policy) : fallback;
         return { saved: this.store.savePrecisionClassification(mailbox.id, message.id, finalClassification), fallback };
       });
-      this.store.saveAnalysis(mailbox.id, message.id, `${llmCacheKey(message, meta)}::failed`, {
+      this.store.saveAnalysis(mailbox.id, message.id, `${llmCacheKey(message, metadata)}::failed`, {
         source: fallback ? 'rules-fallback' : 'ai',
-        provider: meta.provider || '',
-        model: meta.model || '',
-        promptVersion: meta.promptVersion || '',
+        ...metadata,
         status: fallback?.legacyStatus || 'active',
         confidence: null,
         summary: [failure.message || failure.code || 'llm-failed'],
@@ -440,11 +450,9 @@ export class PrecisionIntelligenceService {
         value: { code: failure.code || 'LLM_FAILED' },
         evidence: [],
         source: 'ai',
-        provider: meta.provider || '',
-        model: meta.model || '',
-        promptVersion: meta.promptVersion || '',
+        ...metadata,
         reviewStatus: 'rejected',
-        createdAt: meta.analyzedAt,
+        createdAt: metadata.analyzedAt,
       });
       recorded.push(saved);
     }

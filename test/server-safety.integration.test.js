@@ -122,6 +122,29 @@ test('공개 health에는 비밀 설정을 노출하지 않는다', async () => 
   assert.equal('clientId' in body, false);
 });
 
+test('the disabled external AI gate rejects classification even with provider consent', async () => {
+  const cookie = await authenticatedCookie();
+  const session = await json(await fetch(`${baseUrl}/api/session`, { headers: { Cookie: cookie } }));
+  const headers = {
+    Cookie: cookie,
+    Origin: baseUrl,
+    'Content-Type': 'application/json',
+    'X-CSRF-Token': session.csrfToken,
+    'X-Mail-Intelligence-Request': '1',
+  };
+  const config = await fetch(`${baseUrl}/api/outlook/config`, {
+    method: 'POST', headers,
+    body: JSON.stringify({ aiProvider: 'xai-grok-oauth', aiDataPolicyAccepted: true, persist: false }),
+  });
+  assert.equal(config.status, 200);
+  const response = await fetch(`${baseUrl}/api/intelligence/classify-llm`, {
+    method: 'POST', headers, body: '{}',
+  });
+  assert.equal(response.status, 403);
+  assert.equal((await json(response)).code, 'EXTERNAL_AI_DISABLED');
+  assert.equal((await json(await fetch(`${baseUrl}/api/health`))).capabilities.externalAi, false);
+});
+
 test('OAuth 오류 설명은 HTML로 실행되지 않도록 이스케이프한다', async () => {
   const response = await fetch(`${baseUrl}/auth/callback?error_description=${encodeURIComponent('<script>alert(1)</script>')}`);
   const body = await response.text();
