@@ -4,11 +4,11 @@ import {
 } from './precision-classifier.js';
 import { deriveOperationalClassification } from './operational-classification.js';
 
-export const CORRECTION_GENERALIZATION_VERSION = 'correction-generalization-v1';
+export const CORRECTION_GENERALIZATION_VERSION = 'correction-generalization-v2';
 export const LEARNING_MATCH_THRESHOLD = 4;
 export const MAX_GENERALIZED_MESSAGES = 50;
 
-const REPLY_PREFIX = /^(?:re|fw|fwd|회신|전달)\s*:\s*/i;
+const REPLY_PREFIX = /^(?:(?:re|fw|fwd|회신|전달)\s*:\s*)+/i;
 
 export function senderKey(message = {}) {
   return String(message.from || message.senderEmail || message.sender || '')
@@ -37,7 +37,7 @@ export function templateKey(subject = '') {
 export function policyKey(message = {}) {
   const sender = senderKey(message);
   const template = templateKey(message.subject);
-  if (!sender) return '';
+  if (!sender || sender === 'unknown') return '';
   if (template) return `${sender}|${template}`;
   const conversationId = String(message.conversationId || '').trim();
   return conversationId ? `${sender}|thread:${conversationId}` : '';
@@ -45,19 +45,20 @@ export function policyKey(message = {}) {
 
 export function learningScore(message = {}, policy = {}) {
   const sender = senderKey(message);
-  if (!sender || sender !== String(policy.senderEmail || '').toLowerCase()) return 0;
-  let score = 2;
+  if (!sender || sender === 'unknown' || sender !== String(policy.senderEmail || '').toLowerCase()) return 0;
   const conversationId = String(message.conversationId || '').trim();
-  if (conversationId && conversationId === String(policy.conversationId || '').trim()) score += 3;
   const tokens = new Set(subjectTokens(message.subject));
-  for (const token of policy.subjectTokens || []) {
-    if (tokens.has(token)) score += 1;
-  }
-  return score;
+  const policyTokens = new Set(policy.subjectTokens || []);
+  const overlap = [...policyTokens].filter((token) => tokens.has(token)).length;
+  if (conversationId && conversationId === String(policy.conversationId || '').trim()) return 20 + overlap;
+  if (overlap < 2
+    || overlap * 2 <= Math.min(tokens.size, policyTokens.size)
+    || overlap * 2 < Math.max(tokens.size, policyTokens.size)) return 0;
+  return 2 + overlap;
 }
 
 export function policyMatches(message = {}, policy = {}) {
-  if (!policy?.active && policy?.active !== undefined && policy.active !== 1) return false;
+  if (!policy || policy.active === 0 || policy.active === false) return false;
   return learningScore(message, policy) >= LEARNING_MATCH_THRESHOLD;
 }
 
@@ -110,11 +111,17 @@ export function applyLearnedPolicy(classification = {}, policy = {}) {
   });
   const reviewReasons = [...new Set([
     ...(classification.reviewReasons || []).filter((reason) => !String(reason).startsWith('learned-policy:')),
-    `learned-policy:${policy.id || policy.policyKey}`,
+    `learned-policy:${policy.id || policy.policyKey}@${policy.policyVersion || 1}:${CORRECTION_GENERALIZATION_VERSION}`,
     policy.reasonCode ? `learned:${policy.reasonCode}` : 'learned-correction',
   ])].sort();
   const next = {
     ...applied,
+    evidence: Object.fromEntries(Object.entries(applied.evidence || {}).map(([field, evidence]) => [
+      field,
+      evidence !== classification.evidence?.[field] && evidence?.sourceField === 'user_correction'
+        ? { ...evidence, sourceMessageId: policy.sourceGraphId || '', rule: CORRECTION_GENERALIZATION_VERSION }
+        : evidence,
+    ])),
     source: 'hybrid',
     provider: classification.provider || 'rules',
     model: classification.model || '',

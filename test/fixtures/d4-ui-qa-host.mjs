@@ -9,6 +9,9 @@ import { normalizeGraphMessage } from '../../src/domain/mail-normalizer.js';
 import { MailSendDrafts } from '../../src/application/mail-send-drafts.js';
 import { PersistentMailMemoryRuntime } from '../../src/application/persistent-mail-memory.js';
 
+// Node's test discovery also loads fixture scripts under test/.
+if (process.env.NODE_TEST_CONTEXT && !process.argv[2]) process.exit(0);
+
 const root = resolve('.');
 const evidence = resolve('.omo/evidence/d4');
 await mkdir(evidence, { recursive: true, mode: 0o700 });

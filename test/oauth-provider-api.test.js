@@ -4,7 +4,10 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { normalizeGraphMessage } from '../src/domain/mail-normalizer.js';
+import { SQLiteMailStore } from '../src/storage/sqlite-store.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const accessKey = '[REDACTED]';
@@ -59,6 +62,24 @@ function validSyntheticAnalysis() {
 test('OAuth provider APIs expose safe status, instructions and synthetic connection tests', async (t) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'mail-intelligence-oauth-api-'));
   const cliDir = await mkdtemp(join(tmpdir(), 'mail-intelligence-oauth-cli-'));
+  const databasePath = join(dataDir, 'mail-intelligence.sqlite');
+  const store = new SQLiteMailStore({ databasePath, migrationsDir: resolve('migrations') });
+  const mailbox = store.ensureMailbox({ key: 'me' });
+  const folder = store.ensureFolder({ mailboxId: mailbox.id, graphId: 'inbox', wellKnownName: 'inbox' });
+  const fixtureBody = 'This synthetic notice requires no follow-up.';
+  store.upsertNormalizedMessage({ mailboxId: mailbox.id, folderId: folder.id, message: normalizeGraphMessage({
+    id: 'grok-fixture',
+    changeKey: 'grok-fixture-v1',
+    subject: 'Synthetic notice',
+    from: { emailAddress: { address: 'fixtures@example.com' } },
+    body: { contentType: 'text', content: fixtureBody },
+  }) });
+  store.close();
+
+  const precisionOutput = JSON.stringify({ messages: [{
+    id: 'grok-fixture', workState: 'reference', nextActor: 'none', priority: 'low',
+    confidence: 0.98, evidence: fixtureBody, rationale: 'Synthetic informational notice.',
+  }] });
   const analysis = validSyntheticAnalysis();
   const codex = await fakeCli(cliDir, 'codex', `
 import fs from 'node:fs';
@@ -75,10 +96,14 @@ else {
 }
 `);
   const grok = await fakeCli(cliDir, 'grok', `
+import fs from 'node:fs';
 const args = process.argv.slice(2);
 if (args[0] === 'version') console.log('grok oauth-api-test');
 else if (args[0] === 'models') console.log('grok-4.6');
-else {
+else if (args.includes('--prompt-file')
+  && fs.readFileSync(args[args.indexOf('--prompt-file') + 1], 'utf8').includes('grok-fixture')) {
+  console.log(JSON.stringify({ output: ${JSON.stringify(precisionOutput)} }));
+} else {
   console.error('API error (status 402 Payment Required): usage balance exhausted');
   process.exit(1);
 }
@@ -198,4 +223,51 @@ else {
   assert.equal(xai.lastSyntheticTest.status, 'failed');
   assert.equal(xai.lastSyntheticTest.safeErrorCode, 'BILLING_BALANCE_EXHAUSTED');
   assert.equal(xai.operationalStatus, 'unavailable');
+
+  async function post(path, payload) {
+    const result = await fetch(`${baseUrl}${path}`, {
+      method: 'POST', headers: mutationHeaders, body: JSON.stringify(payload),
+    });
+    return { status: result.status, body: await result.json() };
+  }
+
+  const configPath = '/api/outlook/config';
+  const classifyPath = '/api/intelligence/classify-llm';
+  assert.equal((await post(configPath, { aiProvider: 'rules', persist: false })).status, 200);
+  const noConsent = await post(classifyPath, {});
+  assert.equal(noConsent.status, 403);
+  assert.equal(noConsent.body.code, 'EXTERNAL_AI_OPT_IN_REQUIRED');
+
+  for (const model of ['grok-fixture-v1', 'grok-fixture-v2']) {
+    const selected = await post(configPath, {
+      aiProvider: 'xai-grok-oauth', aiDataPolicyAccepted: true, xaiGrokModel: model, persist: false,
+    });
+    assert.equal(selected.status, 200);
+    const run = await post(classifyPath, {});
+    assert.equal(run.status, 200);
+    assert.equal(run.body.accepted, 1);
+    assert.equal(run.body.provider, 'xai-grok-oauth');
+    assert.equal(run.body.model, model);
+    assert.ok(Number.isFinite(Date.parse(run.body.analyzedAt)));
+    assert.equal((await post(classifyPath, {})).body.processed, 0);
+
+    const db = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      const timestamps = [];
+      for (const [table, timestamp] of [
+        ['precision_classifications', 'analyzed_at'], ['message_analysis', 'updated_at'], ['observations', 'created_at'],
+      ]) {
+        const row = db.prepare(`SELECT provider, model, ${timestamp} AS analyzedAt
+          FROM ${table} WHERE provider = ? AND model = ?`).get('xai-grok-oauth', model);
+        assert.equal(row?.provider, 'xai-grok-oauth');
+        assert.equal(row?.model, model);
+        assert.ok(Number.isFinite(Date.parse(row?.analyzedAt)));
+        assert.ok(row.analyzedAt <= run.body.analyzedAt);
+        timestamps.push(row.analyzedAt);
+      }
+      assert.equal(new Set(timestamps).size, 1);
+    } finally {
+      db.close();
+    }
+  }
 });

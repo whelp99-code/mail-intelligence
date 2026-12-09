@@ -67,6 +67,7 @@ export function getSafetyPolicy(env = process.env) {
     version: 'v1.2.0',
     policyVersion: 'read-only-v1.2.2',
     approved,
+    allowExternalAi: env.MAIL_INTELLIGENCE_ALLOW_EXTERNAL_AI === '1',
     capabilities: Object.freeze(capabilities)
   });
 }

@@ -125,6 +125,7 @@ const allowedProxyHosts = new Set(parseTailnetAllowedHosts(
 ));
 const graphBaseUrl = String(process.env.MAIL_INTELLIGENCE_GRAPH_BASE_URL || 'https://graph.microsoft.com/v1.0').replace(/\/$/, '');
 const safetyPolicy = getSafetyPolicy(process.env);
+const { allowExternalAi } = safetyPolicy;
 const delegatedScopes = delegatedScopesForSafety(safetyPolicy);
 const mailSendRecipientAllowlist = mailSendRecipientAllowlistFromEnvironment(process.env);
 const mailSendCompanyDomains = companyDomainsFromEnvironment(process.env);
@@ -858,7 +859,7 @@ function publicCapabilities() {
     send: Boolean(safetyPolicy.capabilities?.mailSend),
     markRead: Boolean(safetyPolicy.capabilities?.mailReadState),
     dataPlane: Boolean(safetyPolicy.capabilities?.dataPlaneWrite),
-    externalAi: String(process.env.MAIL_INTELLIGENCE_ALLOW_EXTERNAL_AI || '') === '1'
+    externalAi: allowExternalAi
   };
 }
 
@@ -959,8 +960,8 @@ async function readJsonBody(req) {
   }
 }
 
-function assertCapability(_policy, capability) {
-  if (capability === 'externalAi' && String(process.env.MAIL_INTELLIGENCE_ALLOW_EXTERNAL_AI || '') !== '1') {
+function assertExternalAiAllowed() {
+  if (!allowExternalAi) {
     throw new HttpError(403, 'EXTERNAL_AI_DISABLED', 'External AI transmission is disabled by policy.');
   }
 }
@@ -1711,13 +1712,12 @@ function normalizeLegacyProviderResponse(raw) {
   });
 }
 
-async function executeAiRoute(selectedProvider, prompt) {
-  assertCapability(safetyPolicy, 'externalAi');
+async function executeAiRoute(selectedProvider, prompt, model = providerModel(selectedProvider, runtimeConfig)) {
+  assertExternalAiAllowed();
   if (runtimeConfig.aiOptInVersion !== AI_OPT_IN_VERSION) {
     throw new HttpError(403, 'EXTERNAL_AI_OPT_IN_REQUIRED', 'OAuth LLM data-policy acceptance is required.');
   }
   const attempts = [];
-  const model = providerModel(selectedProvider, runtimeConfig);
   try {
     const status = await oauthProviderStatus(selectedProvider);
     if (!status.installed) {
@@ -2102,7 +2102,7 @@ async function selectivelyAdjudicateMessage(messageId) {
     };
   }
 
-  if (String(process.env.MAIL_INTELLIGENCE_ALLOW_EXTERNAL_AI || '') !== '1') {
+  if (!allowExternalAi) {
     return {
       status: 'policy_blocked',
       code: 'EXTERNAL_AI_DISABLED',
@@ -2185,7 +2185,7 @@ async function selectivelyAdjudicateMessage(messageId) {
 let llmClassificationInFlight = null;
 
 function llmClassificationReady() {
-  return String(process.env.MAIL_INTELLIGENCE_ALLOW_EXTERNAL_AI || '') === '1'
+  return allowExternalAi
     && runtimeConfig.aiOptInVersion === AI_OPT_IN_VERSION
     && ['openai-codex-oauth', 'xai-grok-oauth'].includes(runtimeConfig.aiProvider);
 }
@@ -2202,7 +2202,7 @@ function scheduleLlmForNewMail() {
 }
 
 async function classifyLatestWithLlm({ limit = 8, force = false, messageIds = [] } = {}) {
-  assertCapability(safetyPolicy, 'externalAi');
+  assertExternalAiAllowed();
   if (runtimeConfig.aiOptInVersion !== AI_OPT_IN_VERSION) {
     throw new HttpError(403, 'EXTERNAL_AI_OPT_IN_REQUIRED', 'OAuth LLM data-policy acceptance is required.');
   }
@@ -2213,11 +2213,16 @@ async function classifyLatestWithLlm({ limit = 8, force = false, messageIds = []
   const mailboxUser = currentMailboxUser();
   const provider = runtimeConfig.aiProvider;
   const model = providerModel(provider, runtimeConfig);
+  const mailbox = memory.ensureMailbox(mailboxUser);
   const messages = messageIds.length
-    ? messageIds.map((messageId) => memory.store.getMessage(memory.ensureMailbox(mailboxUser).id, messageId)).filter(Boolean)
+    ? [...new Set(messageIds)].map((messageId) => memory.store.getMessage(mailbox.id, messageId))
+      .filter((message) => message && !message.deletedAt
+        && !memory.store.getPrecisionCorrection(mailbox.id, message.id)
+        && !['confirmed', 'corrected'].includes(memory.store.getPrecisionClassification(mailbox.id, message.id)?.reviewStatus))
     : memory.listLlmCandidates(mailboxUser, {
       limit,
       provider,
+      model,
       promptVersion: PRECISION_LLM_PROMPT_VERSION,
       force,
     });
@@ -2237,7 +2242,7 @@ async function classifyLatestWithLlm({ limit = 8, force = false, messageIds = []
     provider,
     model,
     promptVersion: PRECISION_LLM_PROMPT_VERSION,
-    runProvider: (prompt) => executeAiRoute(provider, prompt),
+    runProvider: (prompt) => executeAiRoute(provider, prompt, model),
   });
   const accepted = memory.acceptLlmObservations(mailboxUser, batch.accepted, batch);
   const rejected = memory.recordLlmFailures(mailboxUser, batch.rejected, batch);
@@ -2340,7 +2345,7 @@ async function handleApi(req, res) {
       const providers = await oauthProviderStatuses();
       return json(res, 200, {
         providerVersion: OAUTH_CLI_PROVIDER_VERSION,
-        externalAiEnabled: String(process.env.MAIL_INTELLIGENCE_ALLOW_EXTERNAL_AI || '') === '1',
+        externalAiEnabled: allowExternalAi,
         selectedProvider: runtimeConfig.aiProvider,
         dataPolicyAccepted: runtimeConfig.aiOptInVersion === AI_OPT_IN_VERSION,
         providers,
@@ -3644,7 +3649,7 @@ ${JSON.stringify(messagesForAi.map((message) => ({
 }
 
 async function testOAuthProvider(provider, model) {
-  assertCapability(safetyPolicy, 'externalAi');
+  assertExternalAiAllowed();
   if (runtimeConfig.aiOptInVersion !== AI_OPT_IN_VERSION) {
     throw new HttpError(403, 'EXTERNAL_AI_OPT_IN_REQUIRED', 'OAuth LLM data-policy acceptance is required.');
   }

@@ -1080,6 +1080,7 @@ export class SQLiteMailStore {
   listLlmCandidates(mailboxId, {
     limit = 8,
     provider = '',
+    model = '',
     promptVersion = '',
     force = false,
   } = {}) {
@@ -1098,6 +1099,7 @@ export class SQLiteMailStore {
             SELECT 1 FROM message_analysis a
             WHERE a.message_id = m.id
               AND a.provider = ?
+              AND a.model = ?
               AND a.prompt_version = ?
               AND a.source IN ('ai', 'rules-fallback')
           )
@@ -1108,6 +1110,7 @@ export class SQLiteMailStore {
       mailboxId,
       force ? 1 : 0,
       provider,
+      model,
       promptVersion,
       boundedLimit(limit, 8, 30),
     );
@@ -1238,6 +1241,21 @@ export class SQLiteMailStore {
       now,
     );
     return true;
+  }
+
+  getAcceptedPrecisionObservation(mailboxId, message, classification) {
+    const row = this.db.prepare(`
+      SELECT o.value_json FROM observations o
+      JOIN messages m ON m.id = o.message_id
+      WHERE m.mailbox_id = ? AND m.graph_id = ?
+        AND o.observation_type = 'precision-classification'
+        AND o.source = 'ai' AND o.review_status = 'accepted'
+        AND o.provider = ? AND o.model = ? AND o.prompt_version = ? AND o.created_at = ?
+      ORDER BY o.id DESC LIMIT 1
+    `).get(mailboxId, message.id, classification.provider, classification.model,
+      classification.promptVersion, classification.analyzedAt);
+    const observation = parseJson(row?.value_json, null);
+    return observation?.messageRevision === (message.changeKey || message.receivedAt || '') ? observation : null;
   }
 
   getAttachments(messageId) {
@@ -2163,7 +2181,7 @@ export class SQLiteMailStore {
     const message = this.getMessageRecord(mailboxId, graphId);
     if (!message) throw new Error(`Cannot save analysis for unknown message: ${graphId}.`);
     const status = STATUS_VALUES.has(analysis.status) ? analysis.status : 'active';
-    const now = this.now();
+    const now = analysis.analyzedAt || this.now();
     this.db.prepare(`
       INSERT INTO message_analysis(
         message_id, cache_key, source, provider, model, prompt_version,
