@@ -9,7 +9,7 @@ export function getSafetyPolicy(env = process.env) {
     allowSend: enabled(env.MAIL_INTELLIGENCE_ALLOW_SEND),
     allowMailMutations: enabled(env.MAIL_INTELLIGENCE_ALLOW_MAIL_MUTATIONS),
     allowDataPlane: enabled(env.MAIL_INTELLIGENCE_ALLOW_DATA_PLANE),
-    allowExternalAi: env.MAIL_INTELLIGENCE_ALLOW_EXTERNAL_AI === '1',
+    allowExternalAi: enabled(env.MAIL_INTELLIGENCE_ALLOW_EXTERNAL_AI),
     bindHost: String(env.MAIL_INTELLIGENCE_HOST || env.HOST || '127.0.0.1').trim() || '127.0.0.1'
   });
 }

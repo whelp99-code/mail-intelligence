@@ -1,4 +1,3 @@
-import { getSafetyPolicy as getExternalAiPolicy } from './src/security/safety-policy.js';
 import { createServer } from 'node:http';
 import { randomBytes, createHash, createCipheriv, createDecipheriv, timingSafeEqual } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
@@ -126,7 +125,7 @@ const allowedProxyHosts = new Set(parseTailnetAllowedHosts(
 ));
 const graphBaseUrl = String(process.env.MAIL_INTELLIGENCE_GRAPH_BASE_URL || 'https://graph.microsoft.com/v1.0').replace(/\/$/, '');
 const safetyPolicy = getSafetyPolicy(process.env);
-const { allowExternalAi } = getExternalAiPolicy(process.env);
+const { allowExternalAi } = safetyPolicy;
 const delegatedScopes = delegatedScopesForSafety(safetyPolicy);
 const mailSendRecipientAllowlist = mailSendRecipientAllowlistFromEnvironment(process.env);
 const mailSendCompanyDomains = companyDomainsFromEnvironment(process.env);

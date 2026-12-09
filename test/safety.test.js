@@ -20,6 +20,18 @@ test('v1.2.2 safety policy is strictly read-only', () => {
   }
 });
 
+test('live safety policy requires the exact external AI opt-in', () => {
+  for (const flag of [undefined, '0', 'true', 'yes', 'on', ' 1 ']) {
+    const policy = getSafetyPolicy({ MAIL_INTELLIGENCE_ALLOW_EXTERNAL_AI: flag });
+    assert.equal(policy.allowExternalAi, false);
+  }
+
+  const policy = getSafetyPolicy({ MAIL_INTELLIGENCE_ALLOW_EXTERNAL_AI: '1' });
+  assert.equal(policy.allowExternalAi, true);
+  assert.equal(policy.mode, 'read-only');
+  assert.equal(Object.values(policy.capabilities).some(Boolean), false);
+});
+
 test('Graph delegated consent contains read scope and excludes mutation scopes', () => {
   const scopes = delegatedScopesForSafety(getSafetyPolicy({}), {}).split(/\s+/);
   assert.ok(scopes.includes('Mail.Read'));
