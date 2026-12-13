@@ -129,3 +129,26 @@ test('G-03: a dotted email domain remains matchable within its body clause', () 
   assert.deepEqual(hits.map((hit) => hit.evidence), [[{ kind: 'term', term: 'vendor.example', field: 'body' }]]);
   assert.deepEqual(matchMessageToMasters({ body: 'ops@vendor.example 건과는 별도 계약입니다.' }, masters), []);
 });
+
+test('G-03: explicit response deadline takes precedence over expiry metadata', () => {
+  const reference = '2026-12-13T01:00:00Z';
+  for (const [request, expected] of [
+    ['2026-12-22까지 견적서를 보내주세요.', '2026-12-22'],
+    ['내일까지 견적서를 보내주세요.', '내일'],
+  ]) {
+    const body = [request, '기존 계약 만료일: 2027-01-31', '라이선스 만료일: 2027-02-15'].join('\n');
+    assert.equal(extractDue(body, reference).dueText, expected);
+    const classification = classifyMessage({ id: 'response-due', body, receivedAt: reference });
+    assert.equal(classification.dueText, expected);
+    assert.deepEqual(classification.deadlines.map(({ dueText }) => dueText), [expected, '2027-01-31', '2027-02-15']);
+  }
+});
+
+test('G-03: comma-separated exclusions only apply to their own work-link clause', () => {
+  const masters = [{ objectType: 'engagement', externalId: 'hq', name: '성수 본사' }];
+  for (const name of ['성수 본사', '성수본사']) {
+    const hits = matchMessageToMasters({ body: `${name} 건은 진행하고, 판교 센터는 제외합니다.` }, masters);
+    assert.deepEqual(hits.map(({ externalId }) => externalId), ['hq']);
+    assert.deepEqual(matchMessageToMasters({ body: `${name} 건은 제외합니다, 판교 센터 건은 진행합니다.` }, masters), []);
+  }
+});

@@ -50,7 +50,7 @@ function messageHaystack(message) {
 function bodyHasNonExcludedTerm(rawBody, term) {
   const exclusionSuffix = /^(?:\s*(?:\([^)\r\n]{1,40}\)|\))?\s*(?:건과는|건과|과는|와는|은|는|이|가)?\s*[^,\r\n]{0,28}?(?:별도|제외|아님|아니며|아니라|무관|혼동되지\s*않|관계\s*없|해당\s*없))/u;
   // Keep periods between identifier characters (for example, vendor.example).
-  const clauses = String(rawBody || '').split(/[\r\n!?]+|(?<![\p{L}\p{N}_])\.|\.(?![\p{L}\p{N}_])/u);
+  const clauses = String(rawBody || '').split(/[,，\r\n!?]+|(?<![\p{L}\p{N}_])\.|\.(?![\p{L}\p{N}_])/u);
   for (const clause of clauses) {
     const normClause = normalizeComparable(clause);
     const idx = normClause.indexOf(term.normalized);

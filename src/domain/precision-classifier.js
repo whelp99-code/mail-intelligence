@@ -449,7 +449,8 @@ function classifyDeadlineKind(segment) {
   for (const rule of DEADLINE_KIND_RULES) {
     if (rule.pattern.test(segment)) return { kind: rule.kind, label: rule.label, priority: rule.priority };
   }
-  return { kind: 'other', label: '기한', priority: 5 };
+  const actionable = DUE_CONTEXT_PATTERN.test(segment) && hasConcreteRequest(segment);
+  return { kind: 'other', label: '기한', priority: actionable ? 1 : 5 };
 }
 
 function extractSingleSegmentDue(segment, reference, base) {
@@ -611,8 +612,10 @@ export function extractDue(text, referenceValue = new Date()) {
   const base = kstParts(reference);
   const deadlines = extractDeadlines(source, reference);
   if (deadlines.length > 0) {
-    const dated = deadlines.filter((item) => item.duePrecision === 'exact' || item.duePrecision === 'date');
-    const pool = dated.length > 0 ? dated : deadlines;
+    const actionable = deadlines.filter((item) => item.priority === 1);
+    const candidates = actionable.length > 0 ? actionable : deadlines;
+    const dated = candidates.filter((item) => item.duePrecision === 'exact' || item.duePrecision === 'date');
+    const pool = dated.length > 0 ? dated : candidates;
     const chosen = [...pool].sort((left, right) => {
       if (left.priority !== right.priority) return left.priority - right.priority;
       if (left.dueAt && right.dueAt) return Date.parse(left.dueAt) - Date.parse(right.dueAt);
@@ -1924,6 +1927,9 @@ export function applyPrecisionCorrection(classification, correction) {
         end: correctionText.length,
         rule: 'user-correction',
       };
+      if (confidenceField === 'due' && classification.evidence?.due?.deadlines) {
+        next.evidence.due.deadlines = classification.evidence.due.deadlines;
+      }
     }
   }
   if (['completed', 'reference'].includes(next.workState)) next.nextActor = 'none';
