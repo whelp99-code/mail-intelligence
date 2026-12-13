@@ -114,3 +114,18 @@ test('G-01: CwosMailCandidateWriter forwards optional non-sensitive metadata whe
   assert.equal(calls[0].evidenceUrl, 'https://outlook.office.com/mail/id/msg-1');
   assert.equal(calls[0].body, undefined);
 });
+
+test('G-03: an exclusion on the next line does not negate a project mention', () => {
+  const projects = [{ id: 1, name: '성수 본사' }];
+  const positive = '성수 본사 유지보수 요청입니다';
+  const exclusion = '다른 제품은 제외해 주세요';
+  assert.equal(resolveProject({ body: `${positive}\r\n${exclusion}` }, projects).primaryProjectId, 1);
+  assert.equal(resolveProject({ body: '성수 본사 건과는 별도 계약' }, projects).primaryProjectId, null);
+});
+
+test('G-03: a dotted email domain remains matchable within its body clause', () => {
+  const masters = [{ objectType: 'account', externalId: 'vendor', name: '공급업체', primaryEmail: 'ops@vendor.example' }];
+  const hits = matchMessageToMasters({ body: '담당자는 ops@vendor.example 입니다. 다른 업체는 제외합니다.' }, masters);
+  assert.deepEqual(hits.map((hit) => hit.evidence), [[{ kind: 'term', term: 'vendor.example', field: 'body' }]]);
+  assert.deepEqual(matchMessageToMasters({ body: 'ops@vendor.example 건과는 별도 계약입니다.' }, masters), []);
+});

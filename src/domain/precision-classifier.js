@@ -719,13 +719,13 @@ export function resolveProject(message, projects = []) {
   const { tags, outside } = subjectProjectSpans(message.subject);
   const subject = normalizeComparable(outside);
   const currentBody = stripQuotedHistory(message.body || message.bodyPreview || '');
-  const body = normalizeComparable(currentBody);
+  const bodyLines = currentBody.split(/[\r\n]+/).map(normalizeComparable);
   const matches = [];
   for (const project of projects.filter((item) => String(item.status || 'active') === 'active')) {
     const terms = projectTerms(project);
     const subjectTerm = terms.find((term) => tags.some((tag) => normalizeComparable(tag.text) === term.normalized))
       || terms.find((term) => containsTerm(subject, term.normalized));
-    const bodyTerm = terms.find((term) => containsActiveTerm(body, term.normalized));
+    const bodyTerm = terms.find((term) => bodyLines.some((line) => containsActiveTerm(line, term.normalized)));
     if (!subjectTerm && !bodyTerm) continue;
     matches.push({
       projectId: Number(project.id),
@@ -1782,7 +1782,17 @@ export function classifyMessage(message = {}, {
     ? 'review_required'
     : 'auto';
   const dueClause = dueEvidenceClause(clauses, due);
-  const dueEvidence = evidence(dueClause, 'due', due.duePrecision);
+  let dueEvidence = evidence(dueClause, 'due', due.duePrecision);
+  if (!dueEvidence && deadlines.length > 0) {
+    const firstDeadline = deadlines[0];
+    dueEvidence = evidence({
+      ...firstDeadline,
+      text: firstDeadline.exactText,
+      sourceField: 'body',
+      sourceMessageId: message.id,
+      sourceText: bodySource,
+    }, 'due', 'structured-deadline');
+  }
   if (dueEvidence && deadlines.length > 0) {
     dueEvidence.deadlines = deadlines;
   }

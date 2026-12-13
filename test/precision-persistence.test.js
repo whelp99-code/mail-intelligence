@@ -1037,3 +1037,27 @@ test('#97: propagation rejects cross-mailbox and quoted serials and abstains on 
     assert.equal(classification.projectResolution, resolution);
   }
 });
+
+test('G-03: SQLite preserves a structured deadline without a primary due date', async (t) => {
+  const fixture = await storedAiFixture(t);
+  const { mailbox, folder, store } = fixture;
+  const item = graphMessage({
+    id: 'supplier-quote-validity',
+    body: '공급견적 유효기간: 2026-12-28\n견적서를 보내주세요.',
+  });
+  store.upsertNormalizedMessage({ mailboxId: mailbox.id, folderId: folder.id, message: item });
+  const message = store.getMessage(mailbox.id, item.graphId);
+  const classification = classifyMessage(message, { now: syntheticAiMeta.analyzedAt });
+
+  assert.equal(classification.dueAt, null);
+  assert.equal(classification.deadlines.length, 1);
+  assert.equal(classification.deadlines[0].kind, 'supplier_quote_validity');
+  assert.equal(validateClassificationEvidence(classification, message).ok, true);
+
+  store.savePrecisionClassification(mailbox.id, item.graphId, classification);
+  fixture.reopen();
+  const saved = fixture.store.getPrecisionClassification(mailbox.id, item.graphId);
+  assert.equal(saved.dueAt, null);
+  assert.deepEqual(saved.deadlines, classification.deadlines);
+  assert.equal(validateClassificationEvidence(saved, message).ok, true);
+});

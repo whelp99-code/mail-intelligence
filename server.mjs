@@ -2628,8 +2628,8 @@ async function handleApi(req, res) {
 
       if (req.method !== 'POST') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
       requireStateChange(req);
-      if (!approvalKeyFile || !bytesDir) {
-        throw new HttpError(503, 'PRICE_UPLOAD_NOT_CONFIGURED', 'Price upload approval key or attachment bytes store is not configured.');
+      if (!approvalKeyFile || !bytesDir || !configuredPriceOrigin) {
+        throw new HttpError(503, 'PRICE_UPLOAD_NOT_CONFIGURED', 'Price upload approval key, attachment bytes store, and trusted origin are required.');
       }
       const body = await readJsonBody(req);
       const companyId = validatedText(body.companyId || '', 'companyId', 120);
@@ -2640,14 +2640,14 @@ async function handleApi(req, res) {
       if (!companyId || !requestedOrigin || !priceCookie || !priceCsrfToken) {
         throw new HttpError(400, 'PRICE_UPLOAD_INPUT_INVALID', 'companyId, priceOrigin, priceCookie, and priceCsrfToken are required.');
       }
-      if (configuredPriceOrigin && new URL(requestedOrigin).origin !== new URL(configuredPriceOrigin).origin) {
+      const resolvedOrigin = new URL(configuredPriceOrigin).origin;
+      if (new URL(requestedOrigin).origin !== resolvedOrigin) {
         throw new HttpError(403, 'PRICE_ORIGIN_MISMATCH', 'Requested Price origin does not match configured origin.');
       }
       const approvalKey = createPublicKey(await readFile(approvalKeyFile, 'utf8'));
       const store = requireMailMemory().store;
       const intake = new MailWorkIntakeService({ store });
       const pipeline = new AttachmentPipeline({ db: store.db });
-      const resolvedOrigin = new URL(requestedOrigin).origin;
       const uploader = new PriceAttachmentUploader({
         intake,
         companyId,
