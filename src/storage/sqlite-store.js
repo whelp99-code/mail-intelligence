@@ -271,6 +271,7 @@ function precisionRow(row) {
     projectCandidate: parseJson(row.project_candidate_json, null),
     signals: parseJson(row.signals_json, []),
     evidence: parseJson(row.evidence_json, {}),
+    deadlines: parseJson(row.evidence_json, {})?.due?.deadlines || [],
     confidence: parseJson(row.confidence_json, {}),
     reviewReasons: parseJson(row.review_reasons_json, []),
     source: row.source,

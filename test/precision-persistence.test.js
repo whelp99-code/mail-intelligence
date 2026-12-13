@@ -1037,3 +1037,48 @@ test('#97: propagation rejects cross-mailbox and quoted serials and abstains on 
     assert.equal(classification.projectResolution, resolution);
   }
 });
+
+test('G-03: SQLite preserves a structured deadline without a primary due date', async (t) => {
+  const fixture = await storedAiFixture(t);
+  const { mailbox, folder, store } = fixture;
+  const item = graphMessage({
+    id: 'supplier-quote-validity',
+    body: '공급견적 유효기간: 2026-12-28\n견적서를 보내주세요.',
+  });
+  store.upsertNormalizedMessage({ mailboxId: mailbox.id, folderId: folder.id, message: item });
+  const message = store.getMessage(mailbox.id, item.graphId);
+  const classification = classifyMessage(message, { now: syntheticAiMeta.analyzedAt });
+
+  assert.equal(classification.dueAt, null);
+  assert.equal(classification.deadlines.length, 1);
+  assert.equal(classification.deadlines[0].kind, 'supplier_quote_validity');
+  assert.equal(validateClassificationEvidence(classification, message).ok, true);
+
+  store.savePrecisionClassification(mailbox.id, item.graphId, classification);
+  fixture.reopen();
+  const saved = fixture.store.getPrecisionClassification(mailbox.id, item.graphId);
+  assert.equal(saved.dueAt, null);
+  assert.deepEqual(saved.deadlines, classification.deadlines);
+  assert.equal(validateClassificationEvidence(saved, message).ok, true);
+});
+
+test('G-03: corrected primary due fields retain extracted deadlines across SQLite reopen', async (t) => {
+  const fixture = await storedAiFixture(t);
+  const { mailbox, folder, store, service } = fixture;
+  const item = graphMessage({
+    id: 'due-correction',
+    body: '견적서를 보내주세요.\n공급견적 유효기간: 2026-12-28\n기존 계약 만료일: 2027-01-31',
+  });
+  store.upsertNormalizedMessage({ mailboxId: mailbox.id, folderId: folder.id, message: item });
+  const original = service.classifyOne(mailbox.mailbox_key, item.graphId).classification;
+  assert.equal(original.deadlines.length, 2);
+
+  const overrides = { dueText: '2026-12-23', dueAt: '2026-12-23T09:00:00.000Z', duePrecision: 'date' };
+  const { classification } = service.correct(mailbox.mailbox_key, item.graphId, overrides);
+  assert.deepEqual(classification.deadlines, original.deadlines);
+  fixture.reopen();
+  const saved = fixture.store.getPrecisionClassification(mailbox.id, item.graphId);
+  assert.deepEqual(saved.deadlines, original.deadlines);
+  for (const [field, value] of Object.entries(overrides)) assert.equal(saved[field], value);
+  assert.equal(saved.evidence.due.sourceField, 'user_correction');
+});

@@ -187,3 +187,35 @@ test('human reviews a Grok draft attachment over HTTP without granting bearer do
   assert.equal(downloaded.headers.get('x-content-type-options'), 'nosniff');
   assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), bytes);
 });
+
+test('G-06: Price upload requires the configured destination', { timeout: 15_000 }, async (t) => {
+  for (const [configuredOrigin, expectedStatus, expectedCode] of [
+    ['', 503, 'PRICE_UPLOAD_NOT_CONFIGURED'],
+    ['https://price.example', 403, 'PRICE_ORIGIN_MISMATCH'],
+  ]) {
+    const { base, cookie, session } = await startIsolated(t, {
+      MAIL_INTELLIGENCE_PRICE_ORIGIN: configuredOrigin,
+      MAIL_INTELLIGENCE_PRICE_APPROVAL_PUBLIC_KEY_FILE: '/fixture/approval.pem',
+      MAIL_INTELLIGENCE_ATTACHMENT_BYTES_DIR: '/fixture/attachment-bytes',
+    });
+    const response = await fetch(`${base}/api/messages/message/attachments/attachment/send-to-price`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookie,
+        Origin: base,
+        'X-CSRF-Token': session.csrfToken,
+        'X-Mail-Intelligence-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        companyId: 'company-fixture',
+        mailboxUser: 'mailbox@example.com',
+        priceOrigin: 'https://other.example',
+        priceCookie: 'fixture-cookie',
+        priceCsrfToken: 'fixture-token',
+      }),
+    });
+    assert.equal(response.status, expectedStatus);
+    assert.equal((await response.json()).code, expectedCode);
+  }
+});

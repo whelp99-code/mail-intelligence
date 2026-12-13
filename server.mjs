@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { randomBytes, createHash, createCipheriv, createDecipheriv, timingSafeEqual } from 'node:crypto';
+import { randomBytes, createHash, createCipheriv, createDecipheriv, createPublicKey, timingSafeEqual } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +33,9 @@ import { PersistentMailMemoryRuntime } from './src/application/persistent-mail-m
 import { createReadonlyIntegrityCheck, createSharedIntegrity, jarvisReaderStatusWithin } from './src/storage/shared-integrity.js';
 import { annotateReplyGaps, replyDraftsEnabled } from './src/application/reply-draft-pipeline.js';
 import { createMailSendApi } from './src/application/mail-send-api.js';
+import { PriceAttachmentUploader } from './src/adapters/price-attachment-upload.js';
+import { MailWorkIntakeService } from './src/application/mail-work-intake.js';
+import { AttachmentPipeline } from './src/application/attachment-pipeline.js';
 import { GraphSendClient } from './src/adapters/microsoft-graph-send.js';
 import { createSendReconciliationWorker } from './src/application/send-reconciliation-worker.js';
 import {
@@ -2586,6 +2589,102 @@ async function handleApi(req, res) {
           throw new HttpError(404, 'MESSAGE_NOT_FOUND', 'Stored message was not found.');
         }
         throw error;
+      }
+    }
+
+    const priceAttachMatch = url.pathname.match(/^\/api\/messages\/([^/]+)\/attachments\/([^/]+)\/(price-proposal|send-to-price)$/);
+    if (priceAttachMatch) {
+      const messageId = decodeURIComponent(priceAttachMatch[1]);
+      const attachmentId = decodeURIComponent(priceAttachMatch[2]);
+      const action = priceAttachMatch[3];
+      const approvalKeyFile = String(process.env.MAIL_INTELLIGENCE_PRICE_APPROVAL_PUBLIC_KEY_FILE || '').trim();
+      const configuredPriceOrigin = String(process.env.MAIL_INTELLIGENCE_PRICE_ORIGIN || '').trim();
+      const bytesDir = String(process.env.MAIL_INTELLIGENCE_ATTACHMENT_BYTES_DIR || '').trim();
+
+      if (action === 'price-proposal') {
+        if (req.method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+        requireSessionCookie(req);
+        if (!approvalKeyFile) throw new HttpError(503, 'PRICE_UPLOAD_NOT_CONFIGURED', 'Price upload approval key is not configured.');
+        const companyId = validatedText(url.searchParams.get('companyId') || '', 'companyId', 120);
+        const mailboxUser = validatedText(url.searchParams.get('mailboxUser') || currentMailboxUser() || '', 'mailboxUser', 254);
+        const origin = validatedText(url.searchParams.get('priceOrigin') || configuredPriceOrigin || 'http://127.0.0.1:4382', 'priceOrigin', 200);
+        if (!companyId) throw new HttpError(400, 'COMPANY_ID_REQUIRED', 'companyId is required.');
+        const approvalKey = createPublicKey(await readFile(approvalKeyFile, 'utf8'));
+        const intake = new MailWorkIntakeService({ store: requireMailMemory().store });
+        const uploader = new PriceAttachmentUploader({
+          intake,
+          companyId,
+          origin,
+          csrfToken: 'proposal-only',
+          approvalKey,
+          readBytes: async () => Buffer.alloc(0),
+        });
+        try {
+          return json(res, 200, { proposal: uploader.proposal(mailboxUser, messageId, attachmentId) });
+        } catch (error) {
+          throw new HttpError(error?.statusCode || 400, error?.code || 'PRICE_PROPOSAL_FAILED', error?.message || 'Price proposal failed.');
+        }
+      }
+
+      if (req.method !== 'POST') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+      requireStateChange(req);
+      if (!approvalKeyFile || !bytesDir || !configuredPriceOrigin) {
+        throw new HttpError(503, 'PRICE_UPLOAD_NOT_CONFIGURED', 'Price upload approval key, attachment bytes store, and trusted origin are required.');
+      }
+      const body = await readJsonBody(req);
+      const companyId = validatedText(body.companyId || '', 'companyId', 120);
+      const mailboxUser = validatedText(body.mailboxUser || currentMailboxUser() || '', 'mailboxUser', 254);
+      const requestedOrigin = validatedText(body.priceOrigin || configuredPriceOrigin || '', 'priceOrigin', 200);
+      const priceCookie = validatedText(body.priceCookie || '', 'priceCookie', 2048);
+      const priceCsrfToken = validatedText(body.priceCsrfToken || '', 'priceCsrfToken', 512);
+      if (!companyId || !requestedOrigin || !priceCookie || !priceCsrfToken) {
+        throw new HttpError(400, 'PRICE_UPLOAD_INPUT_INVALID', 'companyId, priceOrigin, priceCookie, and priceCsrfToken are required.');
+      }
+      const resolvedOrigin = new URL(configuredPriceOrigin).origin;
+      if (new URL(requestedOrigin).origin !== resolvedOrigin) {
+        throw new HttpError(403, 'PRICE_ORIGIN_MISMATCH', 'Requested Price origin does not match configured origin.');
+      }
+      const approvalKey = createPublicKey(await readFile(approvalKeyFile, 'utf8'));
+      const store = requireMailMemory().store;
+      const intake = new MailWorkIntakeService({ store });
+      const pipeline = new AttachmentPipeline({ db: store.db });
+      const uploader = new PriceAttachmentUploader({
+        intake,
+        companyId,
+        origin: resolvedOrigin,
+        csrfToken: priceCsrfToken,
+        approvalKey,
+        readBytes: async ({ mailboxUser: mbUser, messageId: msgId, attachmentId: attId }) => {
+          const { mailbox } = intake.source(mbUser, msgId);
+          const attachment = store.getAttachmentsForMessage(mailbox.id, msgId)
+            .find((item) => item.graphAttachmentId === attId);
+          if (!attachment) throw Object.assign(new Error('ATTACHMENT_NOT_FOUND'), { code: 'ATTACHMENT_NOT_FOUND', statusCode: 404 });
+          const proc = pipeline.status(attachment.databaseId, mailbox.id);
+          if (!proc?.sha256 || !/^[a-f0-9]{64}$/.test(proc.sha256)) {
+            throw Object.assign(new Error('ATTACHMENT_SCAN_REQUIRED'), { code: 'ATTACHMENT_SCAN_REQUIRED', statusCode: 403 });
+          }
+          const bytePath = join(resolve(bytesDir), proc.sha256);
+          return await readFile(bytePath);
+        },
+        fetchImpl: (targetUrl, opts = {}) => fetch(targetUrl, {
+          ...opts,
+          headers: {
+            ...(opts.headers || {}),
+            cookie: priceCookie,
+            origin: resolvedOrigin,
+          },
+        }),
+      });
+      try {
+        const receipt = await uploader.upload({
+          mailboxUser,
+          messageId,
+          attachmentId,
+          approval: body.approval,
+        });
+        return json(res, 200, receipt);
+      } catch (error) {
+        throw new HttpError(error?.statusCode || 403, error?.code || 'PRICE_UPLOAD_FAILED', error?.message || 'Price upload failed.');
       }
     }
 

@@ -158,6 +158,12 @@ The trusted key and Price session are injected out of band. The QA key is
 fixture-only; no production issuer, grant registration or revocation
 service is supplied by this local implementation.
 
+The HTTP upload route requires `MAIL_INTELLIGENCE_PRICE_ORIGIN` in addition
+to the approval public key and attachment bytes directory. The server sends
+requests to the configured origin and rejects a different requested origin.
+Unset the configured origin to disable the HTTP upload route. This gate
+requires no database migration.
+
 The exporter measures approved bytes and rechecks metadata after the
 asynchronous byte read, before creating a manifest. It rechecks approval
 and source before every subsequent request. Price performs native
