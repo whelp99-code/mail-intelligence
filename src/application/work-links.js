@@ -36,13 +36,38 @@ function senderName(message) {
 function messageHaystack(message) {
   const email = senderEmail(message);
   const name = senderName(message);
+  const rawBody = String(message.body || message.bodyText || message.bodyPreview || '');
   return {
     subject: normalizeComparable(message.subject),
-    body: normalizeComparable(message.body || message.bodyText || message.bodyPreview),
+    body: normalizeComparable(rawBody),
+    rawBody,
     from: normalizeComparable(`${name} ${email}`),
     email,
-    raw: compact([message.subject, message.body || message.bodyText || message.bodyPreview, name, email].join(' ')),
+    raw: compact([message.subject, rawBody, name, email].join(' ')),
   };
+}
+
+function bodyHasNonExcludedTerm(rawBody, term) {
+  const exclusionSuffix = /^(?:\s*(?:\([^)\r\n]{1,40}\)|\))?\s*(?:건과는|건과|과는|와는|은|는|이|가)?\s*[^,\r\n]{0,28}?(?:별도|제외|아님|아니며|아니라|무관|혼동되지\s*않|관계\s*없|해당\s*없))/u;
+  const clauses = String(rawBody || '').split(/[\r\n.!?]+/);
+  for (const clause of clauses) {
+    const normClause = normalizeComparable(clause);
+    const idx = normClause.indexOf(term.normalized);
+    if (idx >= 0) {
+      const tail = normClause.slice(idx + term.normalized.length, idx + term.normalized.length + 64);
+      if (!exclusionSuffix.test(tail)) return true;
+      continue;
+    }
+    const packedClause = compact(clause);
+    const pidx = packedClause.indexOf(term.packed);
+    if (pidx >= 0) {
+      const tail = packedClause.slice(pidx + term.packed.length, pidx + term.packed.length + 48);
+      if (!/^(?:건과는|건과|과는|와는|은|는|이|가)?.{0,24}?(?:별도|제외|아님|아니며|아니라|무관|혼동되지않|관계없|해당없)/u.test(tail)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function masterTerms(master) {
@@ -75,9 +100,10 @@ function fieldContains(haystack, term) {
     return 'subject';
   }
   if (haystack.body.includes(term.normalized) || compact(haystack.body).includes(term.packed)) {
-    return 'body';
+    if (bodyHasNonExcludedTerm(haystack.rawBody, term)) return 'body';
+    return '';
   }
-  if (haystack.from.includes(term.normalized) || haystack.raw.includes(term.packed)) {
+  if (haystack.from.includes(term.normalized) || compact(haystack.from).includes(term.packed)) {
     return 'from';
   }
   return '';

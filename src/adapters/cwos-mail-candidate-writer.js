@@ -82,7 +82,7 @@ export class CwosMailCandidateWriter {
     this.fetchImpl = fetchImpl;
   }
 
-  async create({ workspaceId, source, message, expectedVersion, assertCurrent, beforeDispatch }) {
+  async create({ workspaceId, source, message, expectedVersion, assertCurrent, beforeDispatch, metadata }) {
     if (workspaceId !== this.workspaceId) fail('CWOS_WORKSPACE_NOT_BOUND', 403);
     if (typeof assertCurrent !== 'function') fail('CWOS_SOURCE_CHECK_REQUIRED', 403);
     if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0
@@ -96,6 +96,16 @@ export class CwosMailCandidateWriter {
       subject: message.subject.trim(),
       bodyDigest: createHash('sha256').update(message.body).digest('hex'),
     };
+    if (metadata && typeof metadata === 'object') {
+      if (bounded(metadata.senderCompany, 200)) payload.senderCompany = metadata.senderCompany.trim();
+      if (bounded(metadata.summary, 1000)) payload.summary = metadata.summary.trim();
+      if (bounded(metadata.receivedAt, 64) && Number.isFinite(Date.parse(metadata.receivedAt))) {
+        payload.receivedAt = metadata.receivedAt.trim();
+      }
+      if (bounded(metadata.evidenceUrl, 2000) && /^https?:\/\//i.test(metadata.evidenceUrl.trim())) {
+        payload.evidenceUrl = metadata.evidenceUrl.trim();
+      }
+    }
     const idempotencyKey = `mail-candidate:${occurrence}`;
     assertCurrent();
     // Commit the caller's uncertainty fence before transport can produce an effect.

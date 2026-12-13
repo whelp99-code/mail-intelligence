@@ -205,8 +205,23 @@ export async function ingestAfterCommittedSync({
           const alreadyDelivered = priorDelivery?.payload?.sourceDigest === fingerprint
             && priorDelivery.payload.workspaceId === scope.workspaceId;
           if (!alreadyDelivered) {
+            const topCustomerCandidate = projection.customer?.candidates?.find(item => item.status === 'candidate')
+              || projection.customer?.candidates?.[0] || null;
+            const summaryText = String(
+              classification?.evidence?.workState?.exactText
+              || snapshot.message?.bodyPreview
+              || snapshot.message?.subject
+              || '',
+            ).replace(/\s+/g, ' ').trim().slice(0, 500);
+            const metadata = {
+              ...(topCustomerCandidate?.name ? { senderCompany: String(topCustomerCandidate.name) } : {}),
+              ...(summaryText ? { summary: summaryText } : {}),
+              ...(snapshot.source?.receivedAt ? { receivedAt: String(snapshot.source.receivedAt) } : {}),
+              ...(snapshot.source?.sourceUrl ? { evidenceUrl: String(snapshot.source.sourceUrl) } : {}),
+            };
             receipt = await candidateWriter.create({
               workspaceId: scope.workspaceId, ...snapshot, expectedVersion: candidateVersion,
+              ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
               beforeDispatch: (identity) => {
                 attemptId = beginCandidateDispatch(store, dispatchEntityId, {
                   ...identity, sourceDigest: fingerprint, workspaceId: scope.workspaceId,

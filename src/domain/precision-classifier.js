@@ -438,10 +438,22 @@ function validDateParts(year, month, day) {
     && candidate.getUTCDate() === day;
 }
 
-export function extractDue(text, referenceValue = new Date()) {
-  const source = String(text || '');
-  const reference = Number.isNaN(new Date(referenceValue).getTime()) ? new Date() : new Date(referenceValue);
-  const base = kstParts(reference);
+const DEADLINE_KIND_RULES = [
+  { kind: 'bid_deadline', label: '입찰 마감', priority: 1, pattern: /(?:입찰|제출|회신|견적)\s*마감|마감\s*(?:일시|기한|일)?|\bbid\s*deadline\b/i },
+  { kind: 'supplier_quote_validity', label: '공급견적 유효기간', priority: 2, pattern: /(?:공급\s*)?견적\s*유효(?:기간|기한)?|유효\s*(?:기간|기한)|\bquote\s*valid/i },
+  { kind: 'license_expiry', label: '라이선스 만료일', priority: 3, pattern: /라이[선센]스\s*만료(?:일|기한)?|\blicense\s*expir/i },
+  { kind: 'contract_expiry', label: '기존 계약 만료일', priority: 4, pattern: /(?:기존\s*)?(?:계약|유지보수)\s*만료(?:일|기한)?|\bcontract\s*expir/i },
+];
+
+function classifyDeadlineKind(segment) {
+  for (const rule of DEADLINE_KIND_RULES) {
+    if (rule.pattern.test(segment)) return { kind: rule.kind, label: rule.label, priority: rule.priority };
+  }
+  return { kind: 'other', label: '기한', priority: 5 };
+}
+
+function extractSingleSegmentDue(segment, reference, base) {
+  const source = String(segment || '');
   const clock = parseClock(source) || { hour: 18, minute: 0, raw: '' };
 
   const isoDate = source.match(/\b(20\d{2})[-./](\d{1,2})[-./](\d{1,2})\b/);
@@ -558,6 +570,63 @@ export function extractDue(text, referenceValue = new Date()) {
     };
   }
 
+  return null;
+}
+
+export function extractDeadlines(text, referenceValue = new Date()) {
+  const source = String(text || '');
+  const reference = Number.isNaN(new Date(referenceValue).getTime()) ? new Date() : new Date(referenceValue);
+  const base = kstParts(reference);
+  const entries = [];
+  const linePattern = /[^\r\n]+/g;
+  let lineMatch;
+  while ((lineMatch = linePattern.exec(source)) !== null) {
+    const rawLine = lineMatch[0];
+    const lineStart = lineMatch.index;
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const leadTrim = rawLine.length - rawLine.trimStart().length;
+    const parsed = extractSingleSegmentDue(trimmed, reference, base);
+    if (!parsed || parsed.duePrecision === 'ambiguous') continue;
+    const kindInfo = classifyDeadlineKind(trimmed);
+    entries.push({
+      kind: kindInfo.kind,
+      label: kindInfo.label,
+      priority: kindInfo.priority,
+      dueText: parsed.dueText,
+      dueAt: parsed.dueAt,
+      duePrecision: parsed.duePrecision,
+      confidence: parsed.confidence,
+      exactText: trimmed,
+      startOffset: lineStart + leadTrim,
+      endOffset: lineStart + leadTrim + trimmed.length,
+    });
+  }
+  return entries;
+}
+
+export function extractDue(text, referenceValue = new Date()) {
+  const source = String(text || '');
+  const reference = Number.isNaN(new Date(referenceValue).getTime()) ? new Date() : new Date(referenceValue);
+  const base = kstParts(reference);
+  const deadlines = extractDeadlines(source, reference);
+  if (deadlines.length > 0) {
+    const dated = deadlines.filter((item) => item.duePrecision === 'exact' || item.duePrecision === 'date');
+    const pool = dated.length > 0 ? dated : deadlines;
+    const chosen = [...pool].sort((left, right) => {
+      if (left.priority !== right.priority) return left.priority - right.priority;
+      if (left.dueAt && right.dueAt) return Date.parse(left.dueAt) - Date.parse(right.dueAt);
+      return left.startOffset - right.startOffset;
+    })[0];
+    return {
+      dueText: chosen.dueText,
+      dueAt: chosen.dueAt,
+      duePrecision: chosen.duePrecision,
+      confidence: chosen.confidence,
+    };
+  }
+  const fallback = extractSingleSegmentDue(source, reference, base);
+  if (fallback) return fallback;
   return {
     dueText: '',
     dueAt: null,
@@ -610,11 +679,37 @@ function subjectProjectSpans(value) {
   };
 }
 
+function containsActiveTerm(text, term) {
+  if (!term) return false;
+  const particles = ['에서', '으로', '와', '과', '은', '는', '이', '가', '을', '를', '의', '및'];
+  const exclusionSuffix = /^(?:\s*(?:\([^)\r\n]{1,40}\)|\))?\s*(?:건과는|건과|과는|와는|은|는|이|가)?\s*[^,\r\n]{0,28}?(?:별도|제외|아님|아니며|아니라|무관|혼동되지\s*않|관계\s*없|해당\s*없))/u;
+  let start = 0;
+  while (start <= text.length) {
+    const index = text.indexOf(term, start);
+    if (index < 0) return false;
+    const before = index === 0 ? '' : text[index - 1];
+    const beforeBoundary = !before || !/[\p{L}\p{N}]/u.test(before);
+    const after = text.slice(index + term.length);
+    const directBoundary = !after || !/[\p{L}\p{N}]/u.test(after[0]);
+    const particleBoundary = particles.some((particle) => {
+      if (!after.startsWith(particle)) return false;
+      const following = after.slice(particle.length, particle.length + 1);
+      return !following || !/[\p{L}\p{N}]/u.test(following);
+    });
+    if (beforeBoundary && (directBoundary || particleBoundary)) {
+      const clauseTail = after.split(/[\r\n.!?]/, 1)[0].slice(0, 64);
+      if (!exclusionSuffix.test(clauseTail)) return true;
+    }
+    start = index + Math.max(term.length, 1);
+  }
+  return false;
+}
+
 function extractProjectCandidate(subject, body) {
   // Registered names/aliases are resolved first by resolveProject. Brackets alone
   // identify neither a project nor an alias; retain only project-phrase evidence.
   for (const [source, text] of [['subject', subject], ['body', body]]) {
-    const named = normalizeSpace(text).match(/([\p{L}\p{N}][\p{L}\p{N} _./-]{1,42}(?:구축|도입|전환|고도화|개선|poc|프로젝트|사업))/iu);
+    const named = normalizeSpace(text).match(/([\p{L}\p{N}][\p{L}\p{N} _./-]{1,42}(?:구축|도입|전환|고도화|개선|리뉴얼|갱신|poc|프로젝트|사업))/iu);
     if (named) return { label: boundedText(named[1], 80), source, confidence: 0.62 };
   }
   return null;
@@ -630,7 +725,7 @@ export function resolveProject(message, projects = []) {
     const terms = projectTerms(project);
     const subjectTerm = terms.find((term) => tags.some((tag) => normalizeComparable(tag.text) === term.normalized))
       || terms.find((term) => containsTerm(subject, term.normalized));
-    const bodyTerm = terms.find((term) => containsTerm(body, term.normalized));
+    const bodyTerm = terms.find((term) => containsActiveTerm(body, term.normalized));
     if (!subjectTerm && !bodyTerm) continue;
     matches.push({
       projectId: Number(project.id),
@@ -1653,12 +1748,12 @@ export function classifyMessage(message = {}, {
       actorRule: `event:${state.eventType || 'decision'}`,
     }
     : actorAndEvidence(directionalMessage, currentText, clauses, state.workState, state.stateEvidence, mailboxAddress, mailboxAddresses);
-  let due = extractDue(
-    dueInputText(clauses, state.stateEvidence),
-    message.receivedAt || now,
-  );
+  const dueSourceText = dueInputText(clauses, state.stateEvidence);
+  let due = extractDue(dueSourceText, message.receivedAt || now);
+  let deadlines = extractDeadlines(bodySource, message.receivedAt || now).map(({ priority: _p, ...rest }) => rest);
   if (['reference', 'completed'].includes(state.workState)) {
     due = { dueText: '', dueAt: null, duePrecision: 'none', confidence: 0 };
+    deadlines = [];
   }
   const signals = supportingSignals(directionalMessage, currentText, clauses, state.stateEvidence, due);
   const project = resolveProject({ ...directionalMessage, body: bodySource, bodyPreview: bodySource }, projects);
@@ -1687,11 +1782,15 @@ export function classifyMessage(message = {}, {
     ? 'review_required'
     : 'auto';
   const dueClause = dueEvidenceClause(clauses, due);
+  const dueEvidence = evidence(dueClause, 'due', due.duePrecision);
+  if (dueEvidence && deadlines.length > 0) {
+    dueEvidence.deadlines = deadlines;
+  }
   const evidenceByField = {
     workState: evidence(state.stateEvidence, 'workState', state.stateRule),
     nextActor: evidence(actor.actorEvidence, 'nextActor', actor.actorRule),
     priority: evidence(priority.priorityEvidence, 'priority', priority.priorityRule),
-    due: evidence(dueClause, 'due', due.duePrecision),
+    due: dueEvidence,
     project: projectResolutionMetadata(message, project).evidence,
   };
   const confidence = {
@@ -1709,6 +1808,7 @@ export function classifyMessage(message = {}, {
     dueText: due.dueText,
     dueAt: due.dueAt,
     duePrecision: due.duePrecision,
+    deadlines,
     primaryProjectId: project.primaryProjectId,
     projectResolution: project.projectResolution,
     projectCandidate: project.projectCandidate,
