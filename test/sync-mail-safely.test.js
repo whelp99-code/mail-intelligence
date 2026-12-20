@@ -93,6 +93,19 @@ for (const [name, body, code] of [
   });
 }
 
+for (const missing of ['folder counts', 'folderResults']) {
+  test(`safe sync passes without a comparison when a legacy server omits ${missing}`, async (t) => {
+    const response = defaultResponse({ url: '/api/outlook/sync' });
+    if (missing === 'folderResults') delete response.body.sync.folderResults;
+    else response.body.sync.folderResults = [{ displayName: 'Inbox' }, { displayName: 'Archive' }];
+
+    const { baseUrl } = await withServer(t, { 'POST /api/outlook/sync': response });
+    const result = await syncMailSafely({ baseUrl, accessKey });
+    assert.equal(result.status, 'PASS');
+    assert.equal(result.folderComparison, null);
+  });
+}
+
 test('safe sync rejects non-delta mode or malformed aggregate before reporting success', async (t) => {
   const wrongMode = await withServer(t, {
     'POST /api/outlook/sync': { body: { connected: true, sync: { mode: 'full-reset', discoveredFolders: 1, completedFolders: 1, failedFolders: 0, attachmentErrors: 0, errors: [], pagesProcessed: 0, fetchedFromGraph: 0, upserted: 0, deleted: 0, totalCached: 0 } } },
