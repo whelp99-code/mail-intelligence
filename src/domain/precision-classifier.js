@@ -10,6 +10,7 @@ import {
   deriveOperationalClassification,
   operationalSummary,
 } from './operational-classification.js';
+import { hideExcludedMentions } from './parenthetical-exclusion.js';
 import { isWorkLinkDerivedClassification } from './work-link-projection.js';
 
 export const PRECISION_CLASSIFICATION_VERSION = 'precision-classification-v1.2.2-fix14';
@@ -718,13 +719,28 @@ function extractProjectCandidate(subject, body) {
   return null;
 }
 
+function projectIdentities(projects) {
+  return projects.map((project) => ({
+    id: project.id,
+    names: [
+      project.name,
+      ...(Array.isArray(project.aliases) ? project.aliases : []),
+      ...(Array.isArray(project.aliases_json) ? project.aliases_json : []),
+    ].filter(Boolean),
+  }));
+}
+
 export function resolveProject(message, projects = []) {
-  const { tags, outside } = subjectProjectSpans(message.subject);
+  const activeProjects = projects.filter((item) => String(item.status || 'active') === 'active');
+  const identities = projectIdentities(activeProjects);
+  const maskedSubject = hideExcludedMentions(message.subject, identities);
+  const { tags, outside } = subjectProjectSpans(maskedSubject);
   const subject = normalizeComparable(outside);
   const currentBody = stripQuotedHistory(message.body || message.bodyPreview || '');
-  const bodyLines = currentBody.split(/[\r\n]+/).map(normalizeComparable);
+  const maskedBody = hideExcludedMentions(currentBody, identities);
+  const bodyLines = maskedBody.split(/[\r\n]+/).map(normalizeComparable);
   const matches = [];
-  for (const project of projects.filter((item) => String(item.status || 'active') === 'active')) {
+  for (const project of activeProjects) {
     const terms = projectTerms(project);
     const subjectTerm = terms.find((term) => tags.some((tag) => normalizeComparable(tag.text) === term.normalized))
       || terms.find((term) => containsTerm(subject, term.normalized));

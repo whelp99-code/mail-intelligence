@@ -1,4 +1,5 @@
 import { createNotionWorkSystem } from '../adapters/notion-work-system.js';
+import { hideExcludedMentions } from '../domain/parenthetical-exclusion.js';
 import { workLinkProjectionAgreement } from '../domain/work-link-projection.js';
 
 const MIN_TERM = 2;
@@ -110,8 +111,20 @@ function fieldContains(haystack, term) {
   return '';
 }
 
+function masterIdentities(masters) {
+  return masters.map((master) => ({
+    id: master.externalId,
+    names: [master.name, master.projectKey, ...(master.aliases || [])].filter(Boolean),
+  }));
+}
+
 export function matchMessageToMasters(message, masters = []) {
-  const haystack = messageHaystack(message);
+  const identities = masterIdentities(masters);
+  const haystack = messageHaystack({
+    ...message,
+    subject: hideExcludedMentions(message.subject, identities),
+    body: hideExcludedMentions(message.body || message.bodyText || message.bodyPreview || '', identities),
+  });
   const hits = [];
   for (const master of masters) {
     for (const term of masterTerms(master)) {
