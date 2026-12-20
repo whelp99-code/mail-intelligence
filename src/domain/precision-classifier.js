@@ -10,6 +10,7 @@ import {
   deriveOperationalClassification,
   operationalSummary,
 } from './operational-classification.js';
+import { hideExcludedMentions } from './parenthetical-exclusion.js';
 import { isWorkLinkDerivedClassification } from './work-link-projection.js';
 
 export const PRECISION_CLASSIFICATION_VERSION = 'precision-classification-v1.2.2-fix14';
@@ -686,24 +687,33 @@ function containsActiveTerm(text, term) {
   if (!term) return false;
   const particles = ['에서', '으로', '와', '과', '은', '는', '이', '가', '을', '를', '의', '및'];
   const exclusionSuffix = /^(?:\s*(?:\([^)\r\n]{1,40}\)|\))?\s*(?:건과는|건과|과는|와는|은|는|이|가)?\s*[^,\r\n]{0,28}?(?:별도|제외|아님|아니며|아니라|무관|혼동되지\s*않|관계\s*없|해당\s*없))/u;
-  let start = 0;
-  while (start <= text.length) {
-    const index = text.indexOf(term, start);
-    if (index < 0) return false;
+  const activeAt = (index, matchedLength) => {
     const before = index === 0 ? '' : text[index - 1];
     const beforeBoundary = !before || !/[\p{L}\p{N}]/u.test(before);
-    const after = text.slice(index + term.length);
+    const after = text.slice(index + matchedLength);
     const directBoundary = !after || !/[\p{L}\p{N}]/u.test(after[0]);
     const particleBoundary = particles.some((particle) => {
       if (!after.startsWith(particle)) return false;
       const following = after.slice(particle.length, particle.length + 1);
       return !following || !/[\p{L}\p{N}]/u.test(following);
     });
-    if (beforeBoundary && (directBoundary || particleBoundary)) {
-      const clauseTail = after.split(/[\r\n.!?]/, 1)[0].slice(0, 64);
-      if (!exclusionSuffix.test(clauseTail)) return true;
-    }
+    if (!beforeBoundary || (!directBoundary && !particleBoundary)) return false;
+    const clauseTail = after.split(/[\r\n.!?]/, 1)[0].slice(0, 64);
+    return !exclusionSuffix.test(clauseTail);
+  };
+  let start = 0;
+  while (start <= text.length) {
+    const index = text.indexOf(term, start);
+    if (index < 0) break;
+    if (activeAt(index, term.length)) return true;
     start = index + Math.max(term.length, 1);
+  }
+  const parts = String(term).split(/\s+/).filter(Boolean);
+  if (parts.length < 2) return false;
+  const pattern = new RegExp(parts.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s*"), "gu");
+  for (const match of text.matchAll(pattern)) {
+    if (match[0] === term) continue;
+    if (activeAt(match.index, match[0].length)) return true;
   }
   return false;
 }
@@ -718,13 +728,25 @@ function extractProjectCandidate(subject, body) {
   return null;
 }
 
+function knownProjectNames(projects) {
+  return projects.flatMap((project) => [
+    project.name,
+    ...(Array.isArray(project.aliases) ? project.aliases : []),
+    ...(Array.isArray(project.aliases_json) ? project.aliases_json : []),
+  ].filter(Boolean));
+}
+
 export function resolveProject(message, projects = []) {
-  const { tags, outside } = subjectProjectSpans(message.subject);
+  const activeProjects = projects.filter((item) => String(item.status || 'active') === 'active');
+  const knownNames = knownProjectNames(activeProjects);
+  const maskedSubject = hideExcludedMentions(message.subject, knownNames);
+  const { tags, outside } = subjectProjectSpans(maskedSubject);
   const subject = normalizeComparable(outside);
   const currentBody = stripQuotedHistory(message.body || message.bodyPreview || '');
-  const bodyLines = currentBody.split(/[\r\n]+/).map(normalizeComparable);
+  const maskedBody = hideExcludedMentions(currentBody, knownNames);
+  const bodyLines = maskedBody.split(/[\r\n]+/).map(normalizeComparable);
   const matches = [];
-  for (const project of projects.filter((item) => String(item.status || 'active') === 'active')) {
+  for (const project of activeProjects) {
     const terms = projectTerms(project);
     const subjectTerm = terms.find((term) => tags.some((tag) => normalizeComparable(tag.text) === term.normalized))
       || terms.find((term) => containsTerm(subject, term.normalized));

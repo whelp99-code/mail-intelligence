@@ -1,4 +1,5 @@
 import { createNotionWorkSystem } from '../adapters/notion-work-system.js';
+import { hideExcludedMentions } from '../domain/parenthetical-exclusion.js';
 import { workLinkProjectionAgreement } from '../domain/work-link-projection.js';
 
 const MIN_TERM = 2;
@@ -63,7 +64,7 @@ function bodyHasNonExcludedTerm(rawBody, term) {
     const pidx = packedClause.indexOf(term.packed);
     if (pidx >= 0) {
       const tail = packedClause.slice(pidx + term.packed.length, pidx + term.packed.length + 48);
-      if (!/^(?:건과는|건과|과는|와는|은|는|이|가)?.{0,24}?(?:별도|제외|아님|아니며|아니라|무관|혼동되지않|관계없|해당없)/u.test(tail)) {
+      if (!/^(?:건과는|건과|과는|와는|은|는|이|가)?.{0,24}?(?:혼동되지않|관계없|해당없|아니라|아니며|아님|무관|별도|제외)/u.test(tail)) {
         return true;
       }
     }
@@ -110,8 +111,17 @@ function fieldContains(haystack, term) {
   return '';
 }
 
+function knownMasterNames(masters) {
+  return masters.flatMap((master) => [master.name, master.projectKey, ...(master.aliases || [])].filter(Boolean));
+}
+
 export function matchMessageToMasters(message, masters = []) {
-  const haystack = messageHaystack(message);
+  const knownNames = knownMasterNames(masters);
+  const haystack = messageHaystack({
+    ...message,
+    subject: hideExcludedMentions(message.subject, knownNames),
+    body: hideExcludedMentions(message.body || message.bodyText || message.bodyPreview || '', knownNames),
+  });
   const hits = [];
   for (const master of masters) {
     for (const term of masterTerms(master)) {
