@@ -27,7 +27,10 @@ function defaultResponse(request) {
   if (request.url === '/') return { headers: { 'Set-Cookie': 'mi_session=test; HttpOnly' }, body: 'ok' };
   if (request.url === '/api/session') return { body: { csrfToken: 'csrf', capabilities: { sendMail: false, markRead: false, dataPlane: false } } };
   if (request.url === '/api/ai/oauth/status') return { body: { externalAiEnabled: false } };
-  if (request.url === '/api/outlook/sync') return { body: { connected: true, mode: 'delegated-me', messages: [{ secret: 'must-not-output' }], sync: { mode: 'delta', discoveredFolders: 2, completedFolders: 2, failedFolders: 0, attachmentErrors: 0, errors: [], pagesProcessed: 3, fetchedFromGraph: 4, upserted: 4, deleted: 1, totalCached: 9 } } };
+  if (request.url === '/api/outlook/sync') return { body: { connected: true, mode: 'delegated-me', messages: [{ secret: 'must-not-output' }], sync: { folderResults: [
+    { displayName: 'secret', totalItemCount: 5, localItemCount: 4 },
+    { totalItemCount: 4, localItemCount: 5 },
+  ], mode: 'delta', discoveredFolders: 2, completedFolders: 2, failedFolders: 0, attachmentErrors: 0, errors: [], pagesProcessed: 3, fetchedFromGraph: 4, upserted: 4, deleted: 1, totalCached: 9 } } };
   return { status: 404, body: {} };
 }
 
@@ -35,7 +38,8 @@ test('safe sync sends exactly one allowed mutation and exposes aggregate-only re
   const { baseUrl, requests } = await withServer(t);
   const result = await syncMailSafely({ baseUrl, accessKey });
   assert.equal(result.status, 'PASS');
-  assert.deepEqual(Object.keys(result).sort(), ['command', 'completedAt', 'completedFolders', 'deleted', 'discoveredFolders', 'externalAi', 'failedFolders', 'fetchedFromGraph', 'mode', 'pagesProcessed', 'status', 'totalCached', 'upserted']);
+  assert.deepEqual(Object.keys(result).sort(), ['command', 'completedAt', 'completedFolders', 'deleted', 'discoveredFolders', 'externalAi', 'failedFolders', 'fetchedFromGraph', 'folderComparison', 'mode', 'pagesProcessed', 'status', 'totalCached', 'upserted']);
+  assert.deepEqual(result.folderComparison, { folderCount: 2, remoteTotal: 9, localTotal: 9, mismatchedFolders: 2 });
   assert.equal(result.externalAi, 'disabled');
   assert.match(result.completedAt, /^\d{4}-\d{2}-\d{2}T/);
   assert.equal(JSON.stringify(result).includes('secret'), false);

@@ -281,8 +281,8 @@ test('syncMailbox synchronizes every discovered folder and preserves partial fai
       const client = {
         async listMailFolders() {
           return [
-            { id: 'folder-inbox', displayName: 'Inbox', parentFolderId: '' },
-            { id: 'folder-project', displayName: '고객 프로젝트', parentFolderId: 'folder-inbox' },
+            { id: 'folder-inbox', totalItemCount: 4, displayName: 'Inbox', parentFolderId: '' },
+            { id: 'folder-project', totalItemCount: 1, displayName: '고객 프로젝트', parentFolderId: 'folder-inbox' },
             { id: 'folder-broken', displayName: '손상 폴더', parentFolderId: '' },
           ];
         },
@@ -305,6 +305,7 @@ test('syncMailbox synchronizes every discovered folder and preserves partial fai
     },
   });
   const result = await service.syncMailbox({ accessToken: 'token', recentLimit: 20 });
+  assert.deepEqual(result.folderResults.map(f => [f.totalItemCount, f.localItemCount]), [[4, 1], [1, 1]]);
   assert.equal(result.discoveredFolders, 3);
   assert.equal(result.completedFolders, 2);
   assert.equal(result.failedFolders, 1);
@@ -352,6 +353,7 @@ test('delta removal is persisted and attachment metadata failure does not abort 
   const second = await service.syncFolder({ accessToken: 'token' });
   assert.equal(second.deletions, 1);
   const mailbox = store.getMailbox('me');
+  assert.equal(store.countActiveMessagesByFolder(mailbox.id).size, 0);
   assert.equal(store.getRecentMessages(mailbox.id).length, 0);
   assert.equal(store.getRecentMessages(mailbox.id, { includeDeleted: true }).length, 1);
 });

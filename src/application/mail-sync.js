@@ -174,6 +174,7 @@ export class MailSyncService {
         folderResults.push({
           folderId: folder.id,
           displayName: folder.displayName,
+          totalItemCount: folder.totalItemCount,
           runType: result.runType,
           pages: result.pages,
           received: result.received,
@@ -191,6 +192,11 @@ export class MailSyncService {
         });
       }
       upsertedMessageIds.push(...committedIds);
+    }
+    // Later folders can move messages out of earlier folders.
+    const counts = this.store.countActiveMessagesByFolder(mailbox.id);
+    for (const result of folderResults) {
+      result.localItemCount = counts.get(result.folderId) ?? 0;
     }
     const totals = folderResults.reduce((acc, item) => ({
       pages: acc.pages + item.pages,
