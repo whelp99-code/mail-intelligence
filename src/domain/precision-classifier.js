@@ -710,7 +710,7 @@ function containsActiveTerm(text, term) {
   }
   const parts = String(term).split(/\s+/).filter(Boolean);
   if (parts.length < 2) return false;
-  const pattern = new RegExp(parts.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s*"), "gu");
+  const pattern = new RegExp(parts.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*'), 'gu');
   for (const match of text.matchAll(pattern)) {
     if (match[0] === term) continue;
     if (activeAt(match.index, match[0].length)) return true;
@@ -728,22 +728,25 @@ function extractProjectCandidate(subject, body) {
   return null;
 }
 
-function knownProjectNames(projects) {
-  return projects.flatMap((project) => [
-    project.name,
-    ...(Array.isArray(project.aliases) ? project.aliases : []),
-    ...(Array.isArray(project.aliases_json) ? project.aliases_json : []),
-  ].filter(Boolean));
+function projectIdentities(projects) {
+  return projects.map((project) => ({
+    id: project.id,
+    names: [
+      project.name,
+      ...(Array.isArray(project.aliases) ? project.aliases : []),
+      ...(Array.isArray(project.aliases_json) ? project.aliases_json : []),
+    ].filter(Boolean),
+  }));
 }
 
 export function resolveProject(message, projects = []) {
   const activeProjects = projects.filter((item) => String(item.status || 'active') === 'active');
-  const knownNames = knownProjectNames(activeProjects);
-  const maskedSubject = hideExcludedMentions(message.subject, knownNames);
+  const identities = projectIdentities(activeProjects);
+  const maskedSubject = hideExcludedMentions(message.subject, identities);
   const { tags, outside } = subjectProjectSpans(maskedSubject);
   const subject = normalizeComparable(outside);
   const currentBody = stripQuotedHistory(message.body || message.bodyPreview || '');
-  const maskedBody = hideExcludedMentions(currentBody, knownNames);
+  const maskedBody = hideExcludedMentions(currentBody, identities);
   const bodyLines = maskedBody.split(/[\r\n]+/).map(normalizeComparable);
   const matches = [];
   for (const project of activeProjects) {

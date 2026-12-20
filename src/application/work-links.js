@@ -111,16 +111,19 @@ function fieldContains(haystack, term) {
   return '';
 }
 
-function knownMasterNames(masters) {
-  return masters.flatMap((master) => [master.name, master.projectKey, ...(master.aliases || [])].filter(Boolean));
+function masterIdentities(masters) {
+  return masters.map((master) => ({
+    id: master.externalId,
+    names: [master.name, master.projectKey, ...(master.aliases || [])].filter(Boolean),
+  }));
 }
 
 export function matchMessageToMasters(message, masters = []) {
-  const knownNames = knownMasterNames(masters);
+  const identities = masterIdentities(masters);
   const haystack = messageHaystack({
     ...message,
-    subject: hideExcludedMentions(message.subject, knownNames),
-    body: hideExcludedMentions(message.body || message.bodyText || message.bodyPreview || '', knownNames),
+    subject: hideExcludedMentions(message.subject, identities),
+    body: hideExcludedMentions(message.body || message.bodyText || message.bodyPreview || '', identities),
   });
   const hits = [];
   for (const master of masters) {
