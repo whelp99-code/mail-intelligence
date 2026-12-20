@@ -123,12 +123,17 @@ test('origin/main outcome stays when the mark is inside a person name', () => {
 });
 
 test('a packed different project inside the parenthesis is hidden', () => {
-  const message = { body: '성수본사 (판교센터 건과는 별도 계약) 견적서를 보내주세요.' };
+  const message = { body: '성수 본사 (판교센터 건과는 별도 계약) 견적서를 보내주세요.' };
   assert.deepEqual(decision(message, projects, masters), {
     primary: 11,
     resolution: 'confirmed',
     link: 'seongsu',
   });
+});
+
+test('a packed name outside an excluding parenthesis keeps the origin/main outcome', () => {
+  const message = { body: '성수본사 견적서를 보내주세요.' };
+  assert.deepEqual(decision(message, projects, masters), { primary: null, resolution: 'unassigned', link: 'seongsu' });
 });
 
 test('a subject parenthesis hides the different project and keeps the one before it', () => {
