@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { matchMessageToMasters } from '../src/application/work-links.js';
+import { hideExcludedMentions } from '../src/domain/parenthetical-exclusion.js';
 import { resolveProject } from '../src/domain/precision-classifier.js';
 
 const projects = [
@@ -129,6 +130,13 @@ test('a packed different project inside the parenthesis is hidden', () => {
     resolution: 'confirmed',
     link: 'seongsu',
   });
+});
+
+test('a parenthesis that lists several sites or starts with other words is left as written', () => {
+  const identities = [{ id: 11, names: ['성수 본사'] }, { id: 22, names: ['판교 센터'] }, { id: 33, names: ['부산 지점'] }];
+  for (const text of ['성수 본사 (판교 센터, 부산 지점 제외) 견적', '성수 본사 (판교 센터와 부산 지점은 별도) 견적', '성수 본사 (이번 판교 센터 제외) 견적']) {
+    assert.equal(hideExcludedMentions(text, identities), text);
+  }
 });
 
 test('a packed name outside an excluding parenthesis keeps the origin/main outcome', () => {

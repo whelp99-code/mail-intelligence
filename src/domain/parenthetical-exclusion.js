@@ -86,7 +86,8 @@ export function hideExcludedMentions(text, identities) {
     const before = identityEndingAt(source.slice(Math.max(0, beforeEnd - 64), beforeEnd), compiled);
     const head = inner.slice(0, mark.index);
     const excluded = identityEndingAt(head, compiled);
-    if (!before || !excluded || before.id === excluded.id) continue;
+    // A list or any other leading words stay with the caller's own matcher, which already fails closed on them.
+    if (!before || !excluded || before.id === excluded.id || head.slice(0, excluded.start).trim()) continue;
     const headOffset = parenStart + 1;
     ranges.push({ start: headOffset + excluded.start, end: headOffset + excluded.end - (head.length - stripParticle(head).length) });
     ranges.push({ start: headOffset + mark.index, end: headOffset + mark.index + mark[0].length });
