@@ -89,7 +89,7 @@ test('Graph client discovers paged root folders and nested child folders', async
     fetchImpl: async (url) => {
       calls.push(url);
       if (url.includes('/childFolders')) {
-        return response(200, { value: [{ id: 'child-1', displayName: '고객 프로젝트', parentFolderId: 'root-1' }] });
+        return response(200, { value: [{ '@odata.type': '#microsoft.graph.mailSearchFolder', id: 'child-1', displayName: '고객 프로젝트', parentFolderId: 'root-1' }] });
       }
       if (url.includes('page=2')) {
         return response(200, { value: [{ id: 'root-2', displayName: 'Sent Items' }] });
@@ -103,6 +103,7 @@ test('Graph client discovers paged root folders and nested child folders', async
   const folders = await client.listMailFolders();
   assert.deepEqual(folders.map((folder) => folder.id), ['root-1', 'root-2', 'child-1']);
   assert.equal(folders.find((folder) => folder.id === 'child-1').parentFolderId, 'root-1');
+  assert.deepEqual(folders.map((folder) => folder.isSearchFolder), [false, false, true]);
   assert.equal(calls.some((url) => url.includes('/childFolders')), true);
 });
 
@@ -270,6 +271,36 @@ test('expired delta cursor is cleared and followed by a fresh cursor-reset sync'
   const status = store.getSyncStatus(mailbox.id);
   assert.equal(status.folders[0].has_delta_cursor, 1);
   assert.equal(status.latestRuns.some((run) => run.error_code === 'DELTA_CURSOR_EXPIRED'), true);
+});
+
+test('folder counts follow the folder a message lives in and mark search folders', async (t) => {
+  const store = await withStore(t);
+  const service = new MailSyncService({
+    store,
+    graphClientFactory: () => ({
+      async listMailFolders() {
+        return [
+          { id: 'folder-inbox', totalItemCount: 1, displayName: 'Inbox', parentFolderId: '' },
+          { id: 'folder-search', totalItemCount: 1, isSearchFolder: true, displayName: 'Search', parentFolderId: 'folder-inbox' },
+        ];
+      },
+      async *iterateDelta({ folderId }) {
+        yield {
+          pageIndex: 0,
+          requestUrl: `https://graph.microsoft.com/v1.0/${folderId}`,
+          items: [message('mail-shared', { parentFolderId: 'folder-inbox' })],
+          nextLink: '',
+          deltaLink: `https://graph.microsoft.com/v1.0/delta-${folderId}`,
+        };
+      },
+      async fetchAttachmentMetadata() { return []; },
+    }),
+  });
+  const result = await service.syncMailbox({ accessToken: 'token', recentLimit: 20 });
+  assert.deepEqual(
+    result.folderResults.map((f) => [f.folderId, f.isSearchFolder, f.totalItemCount, f.localItemCount]),
+    [['folder-inbox', false, 1, 1], ['folder-search', true, 1, 0]],
+  );
 });
 
 test('syncMailbox synchronizes every discovered folder and preserves partial failures', async (t) => {

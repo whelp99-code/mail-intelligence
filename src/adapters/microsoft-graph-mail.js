@@ -245,6 +245,8 @@ export class GraphMailClient {
             totalItemCount: Math.max(Number(raw.totalItemCount || 0), 0),
             unreadItemCount: Math.max(Number(raw.unreadItemCount || 0), 0),
             isHidden: Boolean(raw.isHidden),
+            // A search folder lists messages that live in other folders, so its count repeats theirs.
+            isSearchFolder: raw['@odata.type'] === '#microsoft.graph.mailSearchFolder',
           };
           if (includeHidden || !folder.isHidden) folders.push(folder);
           if (folder.childFolderCount > 0) {

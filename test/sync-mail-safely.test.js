@@ -39,7 +39,7 @@ test('safe sync sends exactly one allowed mutation and exposes aggregate-only re
   const result = await syncMailSafely({ baseUrl, accessKey });
   assert.equal(result.status, 'PASS');
   assert.deepEqual(Object.keys(result).sort(), ['command', 'completedAt', 'completedFolders', 'deleted', 'discoveredFolders', 'externalAi', 'failedFolders', 'fetchedFromGraph', 'folderComparison', 'mode', 'pagesProcessed', 'status', 'totalCached', 'upserted']);
-  assert.deepEqual(result.folderComparison, { folderCount: 2, remoteTotal: 9, localTotal: 9, mismatchedFolders: 2 });
+  assert.deepEqual(result.folderComparison, { folderCount: 2, remoteTotal: 9, localTotal: 9, mismatchedFolders: 2, searchFoldersExcluded: 0 });
   assert.equal(result.externalAi, 'disabled');
   assert.match(result.completedAt, /^\d{4}-\d{2}-\d{2}T/);
   assert.equal(JSON.stringify(result).includes('secret'), false);
@@ -92,6 +92,18 @@ for (const [name, body, code] of [
     assert.equal(requests.some((item) => item.method === 'POST'), false);
   });
 }
+
+test('safe sync leaves search folders out of the comparison and counts them', async (t) => {
+  const response = defaultResponse({ url: '/api/outlook/sync' });
+  response.body.sync.folderResults = [
+    { totalItemCount: 5, localItemCount: 5 },
+    { isSearchFolder: true, totalItemCount: 3, localItemCount: 0 },
+  ];
+  const { baseUrl } = await withServer(t, { 'POST /api/outlook/sync': response });
+  const result = await syncMailSafely({ baseUrl, accessKey });
+  assert.equal(result.status, 'PASS');
+  assert.deepEqual(result.folderComparison, { folderCount: 1, remoteTotal: 5, localTotal: 5, mismatchedFolders: 0, searchFoldersExcluded: 1 });
+});
 
 for (const missing of ['folder counts', 'folderResults']) {
   test(`safe sync passes without a comparison when a legacy server omits ${missing}`, async (t) => {

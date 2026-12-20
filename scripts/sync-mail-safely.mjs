@@ -122,9 +122,14 @@ function integer(value) {
 
 function folderComparison({ folderResults, completedFolders }) {
   if (!Array.isArray(folderResults) || folderResults.length !== completedFolders) return null;
-  const summary = { folderCount: completedFolders, remoteTotal: 0, localTotal: 0, mismatchedFolders: 0 };
+  const summary = { folderCount: 0, remoteTotal: 0, localTotal: 0, mismatchedFolders: 0, searchFoldersExcluded: 0 };
   for (const folder of folderResults) {
+    if (folder?.isSearchFolder === true) {
+      summary.searchFoldersExcluded++;
+      continue;
+    }
     if (!isCount(folder?.totalItemCount) || !isCount(folder?.localItemCount)) return null;
+    summary.folderCount++;
     summary.remoteTotal += folder.totalItemCount;
     summary.localTotal += folder.localItemCount;
     if (folder.totalItemCount !== folder.localItemCount) summary.mismatchedFolders++;

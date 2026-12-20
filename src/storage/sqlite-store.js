@@ -911,10 +911,10 @@ export class SQLiteMailStore {
 
   countActiveMessagesByFolder(mailboxId) {
     const rows = this.db.prepare(`
-      SELECT f.graph_id, COUNT(*) AS count
+      SELECT COALESCE(NULLIF(m.parent_folder_graph_id, ''), f.graph_id) AS graph_id, COUNT(*) AS count
       FROM messages m JOIN mail_folders f ON f.id = m.folder_id
       WHERE m.mailbox_id = ? AND m.deleted_at IS NULL
-      GROUP BY f.id
+      GROUP BY 1
     `).all(mailboxId);
     return new Map(rows.map(row => [row.graph_id, number(row.count)]));
   }

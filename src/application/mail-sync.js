@@ -175,6 +175,7 @@ export class MailSyncService {
           folderId: folder.id,
           displayName: folder.displayName,
           totalItemCount: folder.totalItemCount,
+          isSearchFolder: folder.isSearchFolder === true,
           runType: result.runType,
           pages: result.pages,
           received: result.received,
@@ -193,7 +194,7 @@ export class MailSyncService {
       }
       upsertedMessageIds.push(...committedIds);
     }
-    // Later folders can move messages out of earlier folders.
+    // Counted once all folders are done, by the folder each message really lives in.
     const counts = this.store.countActiveMessagesByFolder(mailbox.id);
     for (const result of folderResults) {
       result.localItemCount = counts.get(result.folderId) ?? 0;
