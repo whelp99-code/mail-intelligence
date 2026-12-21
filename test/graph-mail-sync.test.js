@@ -79,6 +79,9 @@ test('Graph client follows nextLink then deltaLink without rebuilding continuati
   assert.equal(calls[1].url, 'https://graph.microsoft.com/v1.0/next?opaque=one');
   assert.equal(calls[0].options.headers.Authorization, 'Bearer token');
   assert.match(calls[0].options.headers.Prefer, /body-content-type="text"/);
+  // The page size travels in the Prefer header; $top would end the first round after one page.
+  assert.match(calls[0].options.headers.Prefer, /odata\.maxpagesize=2\b/);
+  assert.equal(new URL(calls[0].url).searchParams.has('$top'), false);
   assert.equal(pages.size, 1);
 });
 

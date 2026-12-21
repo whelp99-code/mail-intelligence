@@ -95,8 +95,8 @@ export class GraphMailClient {
     const path = safeMailboxPath(mailboxPath);
     const folder = safeFolderId(folderId);
     const url = new URL(`${this.graphBaseUrl}${path}/mailFolders/${encodeURIComponent(folder)}/messages/delta`);
+    // No $top here: on a message delta it caps the whole round, so a large folder would stop after one page.
     url.searchParams.set('$select', DEFAULT_SELECT);
-    url.searchParams.set('$top', String(this.pageSize));
     return url.toString();
   }
 
@@ -132,7 +132,7 @@ export class GraphMailClient {
       const response = await this.fetchImpl(target, {
         headers: {
           Authorization: `Bearer ${this.accessToken}`,
-          Prefer: 'outlook.body-content-type="text"',
+          Prefer: `outlook.body-content-type="text", odata.maxpagesize=${this.pageSize}`,
           Accept: 'application/json',
         },
         signal: controller.signal,
