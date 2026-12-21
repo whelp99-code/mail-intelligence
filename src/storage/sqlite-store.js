@@ -909,6 +909,16 @@ export class SQLiteMailStore {
     return rows.map((row) => rowToMessage(row, recipientsByMessage.get(row.id)));
   }
 
+  countActiveMessagesByFolder(mailboxId) {
+    const rows = this.db.prepare(`
+      SELECT COALESCE(NULLIF(m.parent_folder_graph_id, ''), f.graph_id) AS graph_id, COUNT(*) AS count
+      FROM messages m JOIN mail_folders f ON f.id = m.folder_id
+      WHERE m.mailbox_id = ? AND m.deleted_at IS NULL
+      GROUP BY 1
+    `).all(mailboxId);
+    return new Map(rows.map(row => [row.graph_id, number(row.count)]));
+  }
+
   countMessages(mailboxId, { includeDeleted = false } = {}) {
     const row = this.db.prepare(`
       SELECT COUNT(*) AS count

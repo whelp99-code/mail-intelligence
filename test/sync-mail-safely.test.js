@@ -27,7 +27,10 @@ function defaultResponse(request) {
   if (request.url === '/') return { headers: { 'Set-Cookie': 'mi_session=test; HttpOnly' }, body: 'ok' };
   if (request.url === '/api/session') return { body: { csrfToken: 'csrf', capabilities: { sendMail: false, markRead: false, dataPlane: false } } };
   if (request.url === '/api/ai/oauth/status') return { body: { externalAiEnabled: false } };
-  if (request.url === '/api/outlook/sync') return { body: { connected: true, mode: 'delegated-me', messages: [{ secret: 'must-not-output' }], sync: { mode: 'delta', discoveredFolders: 2, completedFolders: 2, failedFolders: 0, attachmentErrors: 0, errors: [], pagesProcessed: 3, fetchedFromGraph: 4, upserted: 4, deleted: 1, totalCached: 9 } } };
+  if (request.url === '/api/outlook/sync') return { body: { connected: true, mode: 'delegated-me', messages: [{ secret: 'must-not-output' }], sync: { folderResults: [
+    { displayName: 'secret', totalItemCount: 5, localItemCount: 4 },
+    { totalItemCount: 4, localItemCount: 5 },
+  ], mode: 'delta', discoveredFolders: 2, completedFolders: 2, failedFolders: 0, attachmentErrors: 0, errors: [], pagesProcessed: 3, fetchedFromGraph: 4, upserted: 4, deleted: 1, totalCached: 9 } } };
   return { status: 404, body: {} };
 }
 
@@ -35,7 +38,8 @@ test('safe sync sends exactly one allowed mutation and exposes aggregate-only re
   const { baseUrl, requests } = await withServer(t);
   const result = await syncMailSafely({ baseUrl, accessKey });
   assert.equal(result.status, 'PASS');
-  assert.deepEqual(Object.keys(result).sort(), ['command', 'completedAt', 'completedFolders', 'deleted', 'discoveredFolders', 'externalAi', 'failedFolders', 'fetchedFromGraph', 'mode', 'pagesProcessed', 'status', 'totalCached', 'upserted']);
+  assert.deepEqual(Object.keys(result).sort(), ['command', 'completedAt', 'completedFolders', 'deleted', 'discoveredFolders', 'externalAi', 'failedFolders', 'fetchedFromGraph', 'folderComparison', 'mode', 'pagesProcessed', 'status', 'totalCached', 'upserted']);
+  assert.deepEqual(result.folderComparison, { folderCount: 2, remoteTotal: 9, localTotal: 9, mismatchedFolders: 2, searchFoldersExcluded: 0 });
   assert.equal(result.externalAi, 'disabled');
   assert.match(result.completedAt, /^\d{4}-\d{2}-\d{2}T/);
   assert.equal(JSON.stringify(result).includes('secret'), false);
@@ -86,6 +90,31 @@ for (const [name, body, code] of [
     const { baseUrl, requests } = await withServer(t, { 'GET /api/ai/oauth/status': { body } });
     await assert.rejects(() => syncMailSafely({ baseUrl, accessKey, allowApprovedExternalAi: true }), { code });
     assert.equal(requests.some((item) => item.method === 'POST'), false);
+  });
+}
+
+test('safe sync leaves search folders out of the comparison and counts them', async (t) => {
+  const response = defaultResponse({ url: '/api/outlook/sync' });
+  response.body.sync.folderResults = [
+    { totalItemCount: 5, localItemCount: 5 },
+    { isSearchFolder: true, totalItemCount: 3, localItemCount: 0 },
+  ];
+  const { baseUrl } = await withServer(t, { 'POST /api/outlook/sync': response });
+  const result = await syncMailSafely({ baseUrl, accessKey });
+  assert.equal(result.status, 'PASS');
+  assert.deepEqual(result.folderComparison, { folderCount: 1, remoteTotal: 5, localTotal: 5, mismatchedFolders: 0, searchFoldersExcluded: 1 });
+});
+
+for (const missing of ['folder counts', 'folderResults']) {
+  test(`safe sync passes without a comparison when a legacy server omits ${missing}`, async (t) => {
+    const response = defaultResponse({ url: '/api/outlook/sync' });
+    if (missing === 'folderResults') delete response.body.sync.folderResults;
+    else response.body.sync.folderResults = [{ displayName: 'Inbox' }, { displayName: 'Archive' }];
+
+    const { baseUrl } = await withServer(t, { 'POST /api/outlook/sync': response });
+    const result = await syncMailSafely({ baseUrl, accessKey });
+    assert.equal(result.status, 'PASS');
+    assert.equal(result.folderComparison, null);
   });
 }
 

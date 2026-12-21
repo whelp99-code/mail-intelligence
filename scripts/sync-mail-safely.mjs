@@ -120,6 +120,23 @@ function integer(value) {
   return isCount(value) ? value : 0;
 }
 
+function folderComparison({ folderResults, completedFolders }) {
+  if (!Array.isArray(folderResults) || folderResults.length !== completedFolders) return null;
+  const summary = { folderCount: 0, remoteTotal: 0, localTotal: 0, mismatchedFolders: 0, searchFoldersExcluded: 0 };
+  for (const folder of folderResults) {
+    if (folder?.isSearchFolder === true) {
+      summary.searchFoldersExcluded++;
+      continue;
+    }
+    if (!isCount(folder?.totalItemCount) || !isCount(folder?.localItemCount)) return null;
+    summary.folderCount++;
+    summary.remoteTotal += folder.totalItemCount;
+    summary.localTotal += folder.localItemCount;
+    if (folder.totalItemCount !== folder.localItemCount) summary.mismatchedFolders++;
+  }
+  return summary;
+}
+
 export async function syncMailSafely({
   baseUrl = DEFAULT_BASE_URL,
   accessKey,
@@ -186,6 +203,7 @@ export async function syncMailSafely({
     completedAt: new Date().toISOString(),
     mode: detail.mode,
     externalAi,
+    folderComparison: folderComparison(detail),
     discoveredFolders: integer(detail.discoveredFolders),
     completedFolders: integer(detail.completedFolders),
     failedFolders: integer(detail.failedFolders),
