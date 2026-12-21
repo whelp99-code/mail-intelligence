@@ -10,12 +10,45 @@ export const MAX_GENERALIZED_MESSAGES = 50;
 
 const REPLY_PREFIX = /^(?:(?:re|fw|fwd|회신|전달)\s*:\s*)+/i;
 
-export function senderKey(message = {}) {
-  return String(message.from || message.senderEmail || message.sender || '')
+function emailKey(value = '') {
+  return String(value || '')
     .replace(/^.*</, '')
     .replace(/>.*$/, '')
     .trim()
     .toLowerCase();
+}
+
+const PARTICIPANT_TYPES = new Set(['to', 'cc', 'bcc']);
+
+function recipientEmail(item) {
+  if (typeof item === 'string') return emailKey(item);
+  if (!item || typeof item !== 'object') return '';
+  return emailKey(item.email || item.address || item.emailAddress?.address || '');
+}
+
+function messageRecipients(message = {}) {
+  const emails = [];
+  const take = (list, type) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      const itemType = item && typeof item === 'object' ? item.type : type;
+      if (itemType && !PARTICIPANT_TYPES.has(itemType)) continue;
+      const email = recipientEmail(item);
+      if (email && email !== 'unknown') emails.push(email);
+    }
+  };
+  take(message.toRecipients, 'to');
+  take(message.ccRecipients, 'cc');
+  take(message.bccRecipients, 'bcc');
+  take(message.to, 'to');
+  take(message.cc, 'cc');
+  take(message.bcc, 'bcc');
+  take(message.recipients);
+  return emails;
+}
+
+export function senderKey(message = {}) {
+  return emailKey(message.from || message.senderEmail || message.sender || '');
 }
 
 export function subjectTokens(subject = '') {
@@ -44,9 +77,15 @@ export function policyKey(message = {}) {
 }
 
 export function learningScore(message = {}, policy = {}) {
+  const policyEmail = String(policy.senderEmail || '').toLowerCase();
+  if (policy.scope === 'sender') {
+    if (!policyEmail) return 0;
+    const sender = senderKey(message);
+    if (sender && sender !== 'unknown' && sender === policyEmail) return 6;
+    return messageRecipients(message).includes(policyEmail) ? 6 : 0;
+  }
   const sender = senderKey(message);
-  if (!sender || sender === 'unknown' || sender !== String(policy.senderEmail || '').toLowerCase()) return 0;
-  if (policy.scope === 'sender') return 6;
+  if (!sender || sender === 'unknown' || sender !== policyEmail) return 0;
   const conversationId = String(message.conversationId || '').trim();
   const tokens = new Set(subjectTokens(message.subject));
   const policyTokens = new Set(policy.subjectTokens || []);

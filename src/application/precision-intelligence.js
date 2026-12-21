@@ -335,14 +335,30 @@ export class PrecisionIntelligenceService {
     });
   }
 
+  senderScopeCandidates(mailboxId, email, fromSender) {
+    const seen = new Set(fromSender.map((item) => item?.id).filter(Boolean));
+    const addressed = [];
+    for (const id of this.store.listMessageIdsByRecipientEmail(mailboxId, email)) {
+      if (!id || seen.has(id)) continue;
+      const stored = this.store.getMessage(mailboxId, id);
+      if (!stored?.id) continue;
+      seen.add(stored.id);
+      addressed.push(stored);
+    }
+    return fromSender.concat(addressed);
+  }
+
   applyPolicyToSimilar(mailboxUser, mailboxId, message, policy, previousPolicy) {
-    const candidates = this.store.listMessagesBySender(mailboxId, policy.senderEmail);
+    const senderWide = policy?.scope === 'sender' && policy.active !== 0 && policy.active !== false;
+    const fromSender = this.store.listMessagesBySender(mailboxId, policy.senderEmail);
+    const candidates = senderWide
+      ? this.senderScopeCandidates(mailboxId, policy.senderEmail, fromSender)
+      : fromSender;
     const applied = [];
     const skippedExplicit = [];
     let considered = 0;
     for (const candidate of candidates) {
       if (!candidate?.id || candidate.id === message.id) continue;
-      const senderWide = policy?.scope === 'sender' && policy.active !== 0 && policy.active !== false;
       if (!senderWide
         && !policyMatches(candidate, policy)
         && !(previousPolicy && policyMatches(candidate, previousPolicy))) continue;

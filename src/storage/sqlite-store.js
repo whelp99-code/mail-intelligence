@@ -1054,6 +1054,23 @@ export class SQLiteMailStore {
     return rows.map((row) => rowToMessage(row, this.recipientsFor(row.id)));
   }
 
+  listMessageIdsByRecipientEmail(mailboxId, email, { limit = 200 } = {}) {
+    const address = normalizeEmail(email);
+    if (!address) return [];
+    return this.db.prepare(`
+      SELECT m.graph_id
+      FROM messages m
+      JOIN message_recipients r ON r.message_id = m.id
+      WHERE m.mailbox_id = ?
+        AND m.deleted_at IS NULL
+        AND r.recipient_type IN ('to', 'cc', 'bcc')
+        AND r.email_norm = ?
+      GROUP BY m.id
+      ORDER BY COALESCE(m.received_at, m.sent_at, m.first_seen_at) DESC, m.id DESC
+      LIMIT ?
+    `).all(mailboxId, address, boundedLimit(limit, 200, 500)).map((row) => row.graph_id);
+  }
+
   listSentMessages(mailboxId, { limit = 50, query = '' } = {}) {
     const q = String(query || '').trim().toLowerCase().replace(/[%_\\]/g, '');
     const like = q ? `%${q}%` : '';

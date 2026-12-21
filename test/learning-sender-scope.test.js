@@ -18,11 +18,19 @@ import { SQLiteMailStore } from '../src/storage/sqlite-store.js';
 
 const SENDER = 'desk@vendor.example';
 
+function address(value) {
+  return { emailAddress: { address: value, name: value } };
+}
+
 function graphMessage({
   id,
   subject,
   from = SENDER,
   conversationId = `conversation-${id}`,
+  to = ['jm@example.com'],
+  cc = [],
+  bcc = [],
+  replyTo = [],
 } = {}) {
   return normalizeGraphMessage({
     id,
@@ -31,7 +39,10 @@ function graphMessage({
     internetMessageId: `<${id}@example.com>`,
     subject,
     from: { emailAddress: { address: from, name: '발신자' } },
-    toRecipients: [{ emailAddress: { address: 'jm@example.com', name: '박재민' } }],
+    toRecipients: to.map(address),
+    ccRecipients: cc.map(address),
+    bccRecipients: bcc.map(address),
+    replyTo: replyTo.map(address),
     receivedDateTime: '2026-09-27T00:00:00.000Z',
     sentDateTime: '2026-09-27T00:00:00.000Z',
     createdDateTime: '2026-09-27T00:00:00.000Z',
@@ -284,6 +295,193 @@ test('sender-scope policy reclassifies sender mail except explicit corrections, 
     assert.equal(future.projectResolution, 'confirmed');
     assert.deepEqual(future.projectCandidate, candidate);
     assert.equal(future.source, 'hybrid');
+  } finally {
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+function participant(addressValue) {
+  return { emailAddress: { address: addressValue, name: '상대' } };
+}
+
+test('sender-scope policy matches mail addressed to that sender, including cc and bcc', () => {
+  const policy = {
+    active: true,
+    scope: 'sender',
+    senderEmail: 'Desk@Vendor.example',
+    subjectTokens: [],
+  };
+  const addressed = {
+    from: 'owner@example.com',
+    subject: '전혀 다른 제목',
+    toRecipients: [participant(SENDER)],
+  };
+  const copied = {
+    from: 'owner@example.com',
+    subject: '참조만 있는 메일',
+    toRecipients: [participant('owner@example.com')],
+    ccRecipients: [participant('Desk@Vendor.example')],
+  };
+  const hidden = {
+    from: 'third@example.com',
+    subject: '숨은 참조',
+    bccRecipients: [participant(SENDER)],
+  };
+  assert.equal(learningScore(addressed, policy), 6);
+  assert.ok(learningScore(addressed, policy) >= LEARNING_MATCH_THRESHOLD);
+  assert.equal(learningScore(copied, policy), 6);
+  assert.equal(learningScore(hidden, policy), 6);
+  assert.equal(learningScore({
+    from: 'owner@example.com',
+    subject: '회신 주소만',
+    replyTo: [participant(SENDER)],
+    toRecipients: [participant('owner@example.com')],
+  }, policy), 0);
+  assert.equal(learningScore({
+    from: 'other@example.com',
+    subject: '다른 주소',
+    toRecipients: [participant('notdesk@vendor.example')],
+    ccRecipients: [participant('elsewhere@example.com')],
+  }, policy), 0);
+  assert.equal(learningScore(copied, {
+    ...policy,
+    scope: 'subject',
+    subjectTokens: ['없는토큰', '또다른토큰'],
+  }), 0);
+});
+
+test('listMessageIdsByRecipientEmail returns to, cc, and bcc but not reply-to or other addresses', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'mail-intelligence-sender-scope-'));
+  const store = openStore(join(directory, 'mail.sqlite'));
+  try {
+    const mailbox = store.ensureMailbox({ key: 'jm@example.com', address: 'jm@example.com' });
+    const folder = store.ensureFolder({
+      mailboxId: mailbox.id,
+      graphId: 'inbox',
+      wellKnownName: 'inbox',
+      displayName: 'Inbox',
+    });
+    const rows = [
+      graphMessage({ id: 'to-mail', from: 'owner@example.com', subject: '받는 사람', to: [SENDER] }),
+      graphMessage({
+        id: 'cc-mail', from: 'owner@example.com', subject: '참조', to: ['owner@example.com'], cc: [SENDER],
+      }),
+      graphMessage({
+        id: 'bcc-mail', from: 'third@example.com', subject: '숨은 참조', to: ['owner@example.com'], bcc: [SENDER],
+      }),
+      graphMessage({
+        id: 'reply-mail',
+        from: 'owner@example.com',
+        subject: '회신 주소',
+        to: ['owner@example.com'],
+        replyTo: [SENDER],
+      }),
+      graphMessage({
+        id: 'other-mail', from: 'other@example.com', subject: '무관', to: ['elsewhere@example.com'],
+      }),
+    ];
+    for (const message of rows) {
+      store.upsertNormalizedMessage({ mailboxId: mailbox.id, folderId: folder.id, message });
+    }
+    assert.deepEqual(
+      store.listMessageIdsByRecipientEmail(mailbox.id, 'Desk@Vendor.example').sort(),
+      ['bcc-mail', 'cc-mail', 'to-mail'],
+    );
+  } finally {
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('sender-scope generalization reclassifies mail addressed to the policy address', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'mail-intelligence-sender-scope-'));
+  const store = openStore(join(directory, 'mail.sqlite'));
+  try {
+    const mailbox = store.ensureMailbox({ key: 'jm@example.com', address: 'jm@example.com' });
+    const folder = store.ensureFolder({
+      mailboxId: mailbox.id,
+      graphId: 'sent',
+      wellKnownName: 'sentitems',
+      displayName: 'Sent Items',
+    });
+    const project = store.createProject(mailbox.id, { name: '기술지원' });
+    const candidate = {
+      projectId: project.id,
+      projectKey: project.projectKey,
+      name: project.name,
+      source: 'sender-scope',
+      confidence: 1,
+    };
+    const rows = [
+      graphMessage({ id: 'source-mail', subject: '보낸 원본', to: ['owner@example.com'] }),
+      graphMessage({ id: 'to-mail', from: 'owner@example.com', subject: '문의 회신', to: [SENDER] }),
+      graphMessage({
+        id: 'cc-mail',
+        from: 'third@example.com',
+        subject: '참조 논의',
+        to: ['owner@example.com'],
+        cc: [SENDER],
+      }),
+      graphMessage({
+        id: 'bcc-mail',
+        from: 'fourth@example.com',
+        subject: '숨은 참조 논의',
+        to: ['owner@example.com'],
+        bcc: [SENDER],
+      }),
+      graphMessage({
+        id: 'corrected-mail',
+        from: 'owner@example.com',
+        subject: '직접 보정',
+        to: [SENDER],
+      }),
+      graphMessage({
+        id: 'other-mail', from: 'other@example.com', subject: '무관', to: ['elsewhere@example.com'],
+      }),
+    ];
+    for (const message of rows) {
+      store.upsertNormalizedMessage({ mailboxId: mailbox.id, folderId: folder.id, message });
+    }
+    store.savePrecisionCorrection(mailbox.id, 'corrected-mail', {
+      overrides: { priority: 'low' },
+      reasonCode: 'explicit',
+      savedAt: '2026-09-28T01:00:00.000Z',
+    });
+    const policy = store.saveLearningPolicy(mailbox.id, {
+      policyKey: `${SENDER}|scope:sender`,
+      senderEmail: SENDER,
+      scope: 'sender',
+      subjectTokens: [],
+      overrides: {
+        primaryProjectId: project.id,
+        projectResolution: 'confirmed',
+        projectCandidate: candidate,
+      },
+      reasonCode: 'sender-scope',
+      sourceGraphId: 'source-mail',
+    });
+    const service = new PrecisionIntelligenceService({
+      store,
+      now: () => new Date('2026-09-28T01:00:00.000Z'),
+    });
+    const generalized = service.applyPolicyToSimilar(
+      'jm@example.com',
+      mailbox.id,
+      store.getMessage(mailbox.id, 'source-mail'),
+      policy,
+      null,
+    );
+    assert.deepEqual(generalized.applied.sort(), ['bcc-mail', 'cc-mail', 'to-mail']);
+    assert.deepEqual(generalized.skippedExplicit, ['corrected-mail']);
+    assert.equal(generalized.truncated, false);
+    const copied = store.getPrecisionClassification(mailbox.id, 'cc-mail');
+    assert.equal(copied.primaryProjectId, project.id);
+    assert.equal(copied.projectResolution, 'confirmed');
+    assert.deepEqual(copied.projectCandidate, candidate);
+    assert.equal(copied.source, 'hybrid');
+    assert.equal(store.getPrecisionClassification(mailbox.id, 'corrected-mail'), null);
+    assert.equal(store.getPrecisionClassification(mailbox.id, 'other-mail'), null);
   } finally {
     store.close();
     await rm(directory, { recursive: true, force: true });
