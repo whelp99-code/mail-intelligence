@@ -17,6 +17,15 @@ async function exists(path) {
   }
 }
 
+test('local Node major matches every CI node-version', async () => {
+  const major = (await read('.nvmrc')).trim();
+  assert.equal(major, '22');
+  const ci = await read('.github/workflows/ci.yml');
+  const versions = [...ci.matchAll(/^\s*node-version:\s*['"]?(\d+)['"]?\s*$/gm)];
+  assert.ok(versions.length > 0);
+  for (const [, version] of versions) assert.equal(version, major);
+});
+
 test('approved planning baseline, historical release, current release and project rules remain present', async () => {
   const required = [
     'AGENTS.md',
