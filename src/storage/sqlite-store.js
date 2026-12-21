@@ -844,10 +844,15 @@ export class SQLiteMailStore {
         display_name, ordinal, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
+    // A message can name one address twice on the same line; the table keeps one row per type and address.
+    const stored = new Set();
     recipients.forEach((recipient, index) => {
       const email = String(recipient.email || '').trim();
       const emailNorm = normalizeEmail(email);
       if (!emailNorm || !['to', 'cc', 'bcc', 'replyTo'].includes(recipient.type)) return;
+      const key = `${recipient.type}\n${emailNorm}`;
+      if (stored.has(key)) return;
+      stored.add(key);
       const person = this.upsertPerson({ email, name: recipient.name || '' });
       insert.run(
         messageId,
