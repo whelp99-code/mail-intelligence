@@ -310,4 +310,11 @@ test('#132 sender policies retain project fields and bound reclassification', as
   assert.equal(classification.primaryProjectId, project.id);
   assert.equal(classification.projectResolution, 'confirmed');
   assert.deepEqual(classification.projectCandidate, projectCandidate);
+
+  const narrowed = store.saveLearningPolicy(mailboxId, { ...input, scope: 'subject', subjectTokens: ['topic'] });
+  assert.equal(narrowed.scope, 'subject');
+  const history = store.db.prepare(`
+    SELECT scope FROM precision_learning_policy_events WHERE policy_id = ? ORDER BY policy_version
+  `).all(policy.id);
+  assert.deepEqual(history.map(row => row.scope), ['sender', 'subject']);
 });

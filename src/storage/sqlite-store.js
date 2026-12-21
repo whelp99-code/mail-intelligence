@@ -1195,8 +1195,8 @@ export class SQLiteMailStore {
       savedId = row.id;
       this.db.prepare(`
         INSERT INTO precision_learning_policy_events(
-          policy_id, mailbox_id, policy_version, overrides_json, source_graph_id, saved_at
-        ) VALUES (?, ?, ?, ?, ?, ?)
+          policy_id, mailbox_id, policy_version, overrides_json, source_graph_id, saved_at, scope
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
       `).run(
         savedId,
         mailboxId,
@@ -1204,6 +1204,7 @@ export class SQLiteMailStore {
         jsonText(policy.overrides, {}),
         policy.sourceGraphId || '',
         now,
+        policy.scope ?? 'subject',
       );
       this.audit('precision.learning_policy.saved', {
         entityType: 'learning_policy',
