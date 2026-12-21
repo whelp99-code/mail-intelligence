@@ -1050,7 +1050,7 @@ export class SQLiteMailStore {
         AND lower(m.sender_email) = ?
       ORDER BY COALESCE(m.received_at, m.sent_at, m.first_seen_at) DESC, m.id DESC
       LIMIT ?
-    `).all(mailboxId, sender, boundedLimit(limit, 200, 500));
+    `).all(mailboxId, sender, limit == null ? -1 : boundedLimit(limit, 200, 500));
     return rows.map((row) => rowToMessage(row, this.recipientsFor(row.id)));
   }
 
@@ -1068,7 +1068,7 @@ export class SQLiteMailStore {
       GROUP BY m.id
       ORDER BY COALESCE(m.received_at, m.sent_at, m.first_seen_at) DESC, m.id DESC
       LIMIT ?
-    `).all(mailboxId, address, boundedLimit(limit, 200, 500)).map((row) => row.graph_id);
+    `).all(mailboxId, address, limit == null ? -1 : boundedLimit(limit, 200, 500)).map((row) => row.graph_id);
   }
 
   listSentMessages(mailboxId, { limit = 50, query = '' } = {}) {
