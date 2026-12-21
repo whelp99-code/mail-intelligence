@@ -165,7 +165,7 @@ test('changing scope preserves each policy revision and audit payload', async ()
     const expected = [[1, 'subject'], [2, 'sender']];
     const events = store.db.prepare('SELECT policy_version, scope FROM precision_learning_policy_events ORDER BY id').all();
     assert.deepEqual(events.map(row => [row.policy_version, row.scope]), expected);
-    const audits = store.db.prepare("SELECT payload_json FROM audit_events WHERE event_type = 'precision.learning_policy.saved' ORDER BY id").all();
+    const audits = store.db.prepare('SELECT payload_json FROM audit_events WHERE event_type = \'precision.learning_policy.saved\' ORDER BY id').all();
     assert.deepEqual(audits.map(row => {
       const { version, scope } = JSON.parse(row.payload_json);
       return [version, scope];
