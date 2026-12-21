@@ -164,6 +164,30 @@ test('delta page atomically stores message, people, thread, recipients and attac
   assert.equal(sync.latestRuns[0].pages_processed, 1);
 });
 
+test('a message naming one address twice on the same line is stored once', async (t) => {
+  const { store } = await withStore(t);
+  const { mailbox, folder } = prepareFolder(store);
+  const runId = store.startSyncRun({ mailboxId: mailbox.id, folderId: folder.id, runType: 'initial' });
+  const twice = [
+    { emailAddress: { address: 'partner@example.com', name: 'Partner' } },
+    { emailAddress: { address: 'Partner@Example.com', name: 'Partner again' } },
+  ];
+  const result = store.applyDeltaPage({
+    mailboxId: mailbox.id,
+    folderId: folder.id,
+    syncRunId: runId,
+    pageIndex: 0,
+    requestUrl: 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta',
+    items: [normalizeGraphMessage({ ...graphMessage(), toRecipients: twice, ccRecipients: twice })],
+    deltaLink: 'https://graph.microsoft.com/v1.0/delta-token',
+  });
+
+  assert.deepEqual(result, { upserts: 1, deletions: 0, items: 1 });
+  const [message] = store.getRecentMessages(mailbox.id, { limit: 10 });
+  assert.deepEqual(message.toRecipients.map((r) => r.emailAddress.address), ['partner@example.com']);
+  assert.deepEqual(message.cc, ['partner@example.com']);
+});
+
 test('same message is idempotent and a new changeKey updates without duplication', async (t) => {
   const { store } = await withStore(t);
   const { mailbox, folder } = prepareFolder(store);
