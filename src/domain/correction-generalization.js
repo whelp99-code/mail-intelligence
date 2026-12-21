@@ -46,6 +46,7 @@ export function policyKey(message = {}) {
 export function learningScore(message = {}, policy = {}) {
   const sender = senderKey(message);
   if (!sender || sender === 'unknown' || sender !== String(policy.senderEmail || '').toLowerCase()) return 0;
+  if (policy.scope === 'sender') return LEARNING_MATCH_THRESHOLD;
   const conversationId = String(message.conversationId || '').trim();
   const tokens = new Set(subjectTokens(message.subject));
   const policyTokens = new Set(policy.subjectTokens || []);
@@ -89,6 +90,7 @@ export function policyFromCorrection(message = {}, correction = {}) {
   if (!key || !correction?.overrides || !Object.keys(correction.overrides).length) return null;
   return {
     policyKey: key,
+    scope: 'subject',
     senderEmail: senderKey(message),
     conversationId: String(message.conversationId || '').trim(),
     subjectTemplate: templateKey(message.subject),
