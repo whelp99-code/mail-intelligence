@@ -138,7 +138,6 @@ export function policyFromCorrection(message = {}, correction = {}) {
     reasonCode: correction.reasonCode || '',
     note: correction.note || '',
     sourceGraphId: String(message.id || ''),
-    scope: 'subject',
     savedAt: correction.savedAt || new Date().toISOString(),
   };
 }

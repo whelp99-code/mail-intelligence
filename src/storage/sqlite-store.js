@@ -247,7 +247,6 @@ function learningPolicyRow(row) {
     reasonCode: row.reason_code || '',
     note: row.note || '',
     sourceGraphId: row.source_graph_id || '',
-    scope: row.scope || 'subject',
     policyVersion: number(row.policy_version),
     active: number(row.active) === 1,
     createdAt: row.created_at,
