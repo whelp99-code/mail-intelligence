@@ -342,7 +342,9 @@ export class PrecisionIntelligenceService {
     let considered = 0;
     for (const candidate of candidates) {
       if (!candidate?.id || candidate.id === message.id) continue;
-      if (!policyMatches(candidate, policy)
+      const senderWide = policy?.scope === 'sender' && policy.active !== 0 && policy.active !== false;
+      if (!senderWide
+        && !policyMatches(candidate, policy)
         && !(previousPolicy && policyMatches(candidate, previousPolicy))) continue;
       considered += 1;
       if (this.store.getPrecisionCorrection(mailboxId, candidate.id)) {

@@ -247,6 +247,7 @@ function learningPolicyRow(row) {
     reasonCode: row.reason_code || '',
     note: row.note || '',
     sourceGraphId: row.source_graph_id || '',
+    scope: row.scope || 'subject',
     policyVersion: number(row.policy_version),
     active: number(row.active) === 1,
     createdAt: row.created_at,
@@ -1146,6 +1147,13 @@ export class SQLiteMailStore {
     if (!policy.overrides || !Object.keys(policy.overrides).length) {
       throw new Error('Learning policy requires at least one override.');
     }
+    const scope = policy.scope == null || policy.scope === '' ? 'subject' : policy.scope;
+    if (scope !== 'subject' && scope !== 'sender') {
+      throw new Error('Learning policy scope must be subject or sender.');
+    }
+    if (scope === 'sender' && Array.isArray(policy.subjectTokens) && policy.subjectTokens.length > 0) {
+      throw new Error('Sender-scope learning policy cannot carry subject tokens.');
+    }
     const now = policy.savedAt || this.now();
     let savedId = 0;
     this.transaction(() => {
@@ -1172,7 +1180,8 @@ export class SQLiteMailStore {
           source_graph_id = excluded.source_graph_id,
           policy_version = excluded.policy_version,
           active = 1,
-          updated_at = excluded.updated_at
+          updated_at = excluded.updated_at,
+          scope = excluded.scope
       `).run(
         mailboxId,
         policy.policyKey,

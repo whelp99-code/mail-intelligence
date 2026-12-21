@@ -1,0 +1,291 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+import { PrecisionIntelligenceService } from '../src/application/precision-intelligence.js';
+import {
+  LEARNING_MATCH_THRESHOLD,
+  MAX_GENERALIZED_MESSAGES,
+  learningScore,
+  policyFromCorrection,
+} from '../src/domain/correction-generalization.js';
+import { normalizeGraphMessage } from '../src/domain/mail-normalizer.js';
+import { SQLiteMailStore } from '../src/storage/sqlite-store.js';
+
+const SENDER = 'desk@vendor.example';
+
+function graphMessage({
+  id,
+  subject,
+  from = SENDER,
+  conversationId = `conversation-${id}`,
+} = {}) {
+  return normalizeGraphMessage({
+    id,
+    changeKey: `change-${id}`,
+    conversationId,
+    internetMessageId: `<${id}@example.com>`,
+    subject,
+    from: { emailAddress: { address: from, name: '발신자' } },
+    toRecipients: [{ emailAddress: { address: 'jm@example.com', name: '박재민' } }],
+    receivedDateTime: '2026-09-27T00:00:00.000Z',
+    sentDateTime: '2026-09-27T00:00:00.000Z',
+    createdDateTime: '2026-09-27T00:00:00.000Z',
+    lastModifiedDateTime: '2026-09-27T00:00:00.000Z',
+    importance: 'normal',
+    isRead: false,
+    isDraft: false,
+    hasAttachments: false,
+    bodyPreview: '본문',
+    body: { contentType: 'text', content: '본문' },
+    webLink: `https://outlook.office.com/mail/${id}`,
+    parentFolderId: 'inbox',
+  });
+}
+
+function openStore(databasePath) {
+  return new SQLiteMailStore({
+    databasePath,
+    migrationsDir: resolve('migrations'),
+    now: () => '2026-09-28T01:00:00.000Z',
+  });
+}
+
+test('sender-scope policy matches every subject from that sender only', () => {
+  const policy = {
+    active: true,
+    scope: 'sender',
+    senderEmail: SENDER,
+    subjectTokens: [],
+    conversationId: '',
+  };
+  const subjects = ['추석 인사', '전혀 다른 제목', ''];
+  for (const subject of subjects) {
+    const score = learningScore({
+      from: SENDER,
+      subject,
+      conversationId: `thread-${subject}`,
+    }, policy);
+    assert.equal(score, 6);
+    assert.ok(score >= LEARNING_MATCH_THRESHOLD);
+  }
+  assert.equal(learningScore({
+    from: 'other@example.com',
+    subject: '추석 인사',
+    conversationId: 'thread-other',
+  }, policy), 0);
+});
+
+test('subject-scope overlap score is unchanged when scope is subject or omitted', () => {
+  const policy = {
+    active: true,
+    scope: 'subject',
+    senderEmail: 'vendor@example.com',
+    conversationId: 'thread-a',
+    subjectTokens: ['gs인증', '기능정리'],
+  };
+  const similar = {
+    from: 'vendor@example.com',
+    conversationId: 'thread-b',
+    subject: '재송부 GS인증 기능정리 요청',
+  };
+  assert.equal(learningScore(similar, policy), 4);
+  assert.equal(learningScore(similar, { ...policy, scope: undefined }), 4);
+  assert.equal(learningScore({
+    from: 'vendor@example.com',
+    conversationId: 'thread-a',
+    subject: '다른 제목',
+  }, policy), 20);
+  assert.equal(learningScore({
+    from: 'vendor@example.com',
+    conversationId: 'thread-c',
+    subject: '추석 인사',
+  }, policy), 0);
+});
+
+test('policyFromCorrection always emits subject scope', () => {
+  const built = policyFromCorrection({
+    id: 'source-mail',
+    from: SENDER,
+    subject: 'GS인증 기능정리 요청',
+    conversationId: 'thread-source',
+  }, {
+    overrides: { priority: 'high' },
+    reasonCode: 'mine',
+  });
+  assert.equal(built.scope, 'subject');
+  assert.deepEqual(built.subjectTokens, ['gs인증', '기능정리', '요청']);
+});
+
+test('migration 019 defaults existing learning policies to subject scope', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('PRAGMA foreign_keys = OFF');
+    db.exec(readFileSync(new URL('../migrations/014_precision_learning_policies.sql', import.meta.url), 'utf8'));
+    db.prepare(`
+      INSERT INTO precision_learning_policies(
+        mailbox_id, policy_key, sender_email, overrides_json, source_graph_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(1, 'legacy-key', SENDER, '{"priority":"low"}', 'legacy-mail', 't0', 't0');
+    db.exec(readFileSync(new URL('../migrations/019_learning_policy_scope.sql', import.meta.url), 'utf8'));
+    assert.equal(db.prepare('SELECT scope FROM precision_learning_policies').get().scope, 'subject');
+  } finally {
+    db.close();
+  }
+});
+
+test('saveLearningPolicy rejects sender scope that carries subject tokens', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'mail-intelligence-sender-scope-'));
+  const store = openStore(join(directory, 'mail.sqlite'));
+  try {
+    const mailbox = store.ensureMailbox({ key: 'jm@example.com', address: 'jm@example.com' });
+    assert.throws(() => store.saveLearningPolicy(mailbox.id, {
+      policyKey: `${SENDER}|scope:sender`,
+      senderEmail: SENDER,
+      scope: 'sender',
+      subjectTokens: ['ticket'],
+      overrides: { priority: 'low' },
+      sourceGraphId: 'source-mail',
+    }), /cannot carry subject tokens/);
+    assert.equal(store.listLearningPolicies(mailbox.id).length, 0);
+  } finally {
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('saveLearningPolicy persists sender scope and defaults omitted scope to subject', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'mail-intelligence-sender-scope-'));
+  const store = openStore(join(directory, 'mail.sqlite'));
+  try {
+    const mailbox = store.ensureMailbox({ key: 'jm@example.com', address: 'jm@example.com' });
+    const senderPolicy = store.saveLearningPolicy(mailbox.id, {
+      policyKey: `${SENDER}|scope:sender`,
+      senderEmail: SENDER,
+      scope: 'sender',
+      subjectTokens: [],
+      overrides: { priority: 'low' },
+      sourceGraphId: 'source-mail',
+    });
+    const subjectPolicy = store.saveLearningPolicy(mailbox.id, {
+      policyKey: 'other@example.com|alpha',
+      senderEmail: 'other@example.com',
+      subjectTokens: ['alpha', 'beta'],
+      overrides: { priority: 'high' },
+      sourceGraphId: 'other-mail',
+    });
+    assert.equal(senderPolicy.scope, 'sender');
+    assert.deepEqual(senderPolicy.subjectTokens, []);
+    assert.equal(subjectPolicy.scope, 'subject');
+    const listed = store.listLearningPolicies(mailbox.id);
+    assert.equal(listed.find((item) => item.policyKey === senderPolicy.policyKey).scope, 'sender');
+    assert.equal(listed.find((item) => item.policyKey === subjectPolicy.policyKey).scope, 'subject');
+  } finally {
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('sender-scope policy reclassifies sender mail except explicit corrections, capped at the generalization limit', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'mail-intelligence-sender-scope-'));
+  const store = openStore(join(directory, 'mail.sqlite'));
+  try {
+    const mailbox = store.ensureMailbox({ key: 'jm@example.com', address: 'jm@example.com' });
+    const folder = store.ensureFolder({
+      mailboxId: mailbox.id,
+      graphId: 'inbox',
+      wellKnownName: 'inbox',
+      displayName: 'Inbox',
+    });
+    const project = store.createProject(mailbox.id, { name: '기술지원' });
+    const candidate = {
+      projectId: project.id,
+      projectKey: project.projectKey,
+      name: project.name,
+      source: 'sender-scope',
+      confidence: 1,
+    };
+    const sourceId = 'source-mail';
+    const correctedId = 'explicit-mail';
+    const otherId = 'other-sender';
+    const bulkIds = Array.from({ length: MAX_GENERALIZED_MESSAGES + 1 }, (_, index) => (
+      `bulk-${String(index).padStart(2, '0')}`
+    ));
+    const rows = [
+      graphMessage({ id: sourceId, subject: '원본 문의' }),
+      graphMessage({ id: correctedId, subject: '직접 보정된 메일' }),
+      ...bulkIds.map((id, index) => graphMessage({
+        id,
+        subject: `무관 제목 ${index}`,
+        conversationId: `bulk-thread-${index}`,
+      })),
+      graphMessage({
+        id: otherId,
+        subject: '무관 제목 0',
+        from: 'other@example.com',
+      }),
+    ];
+    for (const message of rows) {
+      store.upsertNormalizedMessage({ mailboxId: mailbox.id, folderId: folder.id, message });
+    }
+    store.savePrecisionCorrection(mailbox.id, correctedId, {
+      overrides: { priority: 'low' },
+      reasonCode: 'explicit',
+      savedAt: '2026-09-28T01:00:00.000Z',
+    });
+    const policy = store.saveLearningPolicy(mailbox.id, {
+      policyKey: `${SENDER}|scope:sender`,
+      senderEmail: SENDER,
+      scope: 'sender',
+      subjectTokens: [],
+      overrides: {
+        primaryProjectId: project.id,
+        projectResolution: 'confirmed',
+        projectCandidate: candidate,
+      },
+      reasonCode: 'sender-scope',
+      sourceGraphId: sourceId,
+    });
+    const service = new PrecisionIntelligenceService({
+      store,
+      now: () => new Date('2026-09-28T01:00:00.000Z'),
+    });
+    const source = store.getMessage(mailbox.id, sourceId);
+    const generalized = service.applyPolicyToSimilar('jm@example.com', mailbox.id, source, policy, null);
+    assert.equal(generalized.applied.length, MAX_GENERALIZED_MESSAGES);
+    assert.equal(generalized.applied.includes(sourceId), false);
+    assert.equal(generalized.applied.includes(correctedId), false);
+    assert.equal(generalized.applied.includes(otherId), false);
+    assert.deepEqual(generalized.skippedExplicit, [correctedId]);
+    assert.equal(generalized.truncated, true);
+
+    const applied = store.getPrecisionClassification(mailbox.id, generalized.applied[0]);
+    assert.equal(applied.primaryProjectId, project.id);
+    assert.equal(applied.projectResolution, 'confirmed');
+    assert.deepEqual(applied.projectCandidate, candidate);
+    assert.equal(applied.source, 'hybrid');
+    const leftOut = bulkIds.find((id) => !generalized.applied.includes(id));
+    assert.equal(typeof leftOut, 'string');
+    assert.equal(store.getPrecisionClassification(mailbox.id, leftOut), null);
+    assert.equal(store.getPrecisionClassification(mailbox.id, correctedId), null);
+    assert.equal(store.getPrecisionClassification(mailbox.id, otherId), null);
+
+    store.upsertNormalizedMessage({
+      mailboxId: mailbox.id,
+      folderId: folder.id,
+      message: graphMessage({ id: 'future-mail', subject: '나중 메일', conversationId: 'future-thread' }),
+    });
+    const future = service.classifyOne('jm@example.com', 'future-mail').classification;
+    assert.equal(future.primaryProjectId, project.id);
+    assert.equal(future.projectResolution, 'confirmed');
+    assert.deepEqual(future.projectCandidate, candidate);
+    assert.equal(future.source, 'hybrid');
+  } finally {
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
