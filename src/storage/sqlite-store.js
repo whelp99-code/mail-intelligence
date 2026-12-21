@@ -238,6 +238,7 @@ function learningPolicyRow(row) {
   return {
     id: number(row.id),
     policyKey: row.policy_key,
+    scope: row.scope,
     senderEmail: row.sender_email,
     conversationId: row.conversation_id || '',
     subjectTemplate: row.subject_template || '',
@@ -1155,11 +1156,12 @@ export class SQLiteMailStore {
       const version = existing ? Number(existing.policy_version) + 1 : 1;
       this.db.prepare(`
         INSERT INTO precision_learning_policies(
-          mailbox_id, policy_key, sender_email, conversation_id, subject_template,
+          mailbox_id, policy_key, scope, sender_email, conversation_id, subject_template,
           subject_tokens_json, overrides_json, reason_code, note, source_graph_id,
           policy_version, active, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
         ON CONFLICT(mailbox_id, policy_key) DO UPDATE SET
+          scope = excluded.scope,
           sender_email = excluded.sender_email,
           conversation_id = excluded.conversation_id,
           subject_template = excluded.subject_template,
@@ -1174,6 +1176,7 @@ export class SQLiteMailStore {
       `).run(
         mailboxId,
         policy.policyKey,
+        policy.scope ?? 'subject',
         policy.senderEmail,
         policy.conversationId || '',
         policy.subjectTemplate || '',

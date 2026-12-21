@@ -9,6 +9,8 @@ import { PrecisionIntelligenceService } from '../src/application/precision-intel
 import {
   CORRECTION_GENERALIZATION_VERSION,
   LEARNING_MATCH_THRESHOLD,
+  MAX_GENERALIZED_MESSAGES,
+  policyFromCorrection,
   learningScore,
   policyMatches,
 } from '../src/domain/correction-generalization.js';
@@ -81,6 +83,8 @@ test('sender and template similarity is stricter than a shared sender alone', ()
     subject: 'GS인증 기능정리 요청',
   };
   assert.equal(policyMatches(similar, policy), true);
+  assert.equal(learningScore(similar, policy), 4);
+  assert.equal(policyFromCorrection(similar, { scope: 'sender', overrides: { priority: 'low' } }).scope, 'subject');
   assert.ok(learningScore(similar, policy) >= LEARNING_MATCH_THRESHOLD);
   assert.equal(policyMatches(sameThread, policy), true);
   assert.equal(policyMatches(unrelatedSubject, policy), false);
@@ -264,4 +268,46 @@ test('a precision correction is recorded as feedback and applied to similar mail
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('#132 sender policies retain project fields and bound reclassification', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mail-sender-'));
+  const store = openStore(join(directory, 'mail.sqlite'));
+  t.after(async () => {
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const user = 'jm@example.com';
+  const { id: mailboxId } = store.ensureMailbox({ key: user, address: user });
+  const folder = store.ensureFolder({ mailboxId, graphId: 'inbox', wellKnownName: 'inbox', displayName: 'Inbox' });
+  const service = new PrecisionIntelligenceService({ store });
+  function insert(id, from) {
+    const message = graphMessage({ id, from, subject: id, body: 'Hello' });
+    store.upsertNormalizedMessage({ mailboxId, folderId: folder.id, message });
+  }
+  insert('explicit');
+  service.correct(user, 'explicit', { priority: 'low', reasonCode: 'manual' });
+  insert('other', 'other@example.com');
+  for (let i = 0; i <= MAX_GENERALIZED_MESSAGES; i++) insert(String(i));
+  const project = store.createProject(mailboxId, { name: 'Technical Support' });
+  const projectCandidate = { projectId: project.id, name: project.name };
+  const input = {
+    policyKey: 'sender:vendor@example.com', scope: 'sender', senderEmail: 'vendor@example.com',
+    sourceGraphId: 'source',
+    overrides: { primaryProjectId: project.id, projectResolution: 'confirmed', projectCandidate },
+  };
+  assert.throws(() => store.saveLearningPolicy(mailboxId, { ...input, subjectTokens: ['topic'] }), /CHECK/);
+  const policy = store.saveLearningPolicy(mailboxId, input);
+  assert.equal(policy.scope, 'sender');
+  assert.ok(policyMatches({ from: 'Vendor <VENDOR@example.com>', subject: '' }, policy));
+  assert.equal(policyMatches({ from: 'other@example.com' }, policy), false);
+  const result = service.applyPolicyToSimilar(user, mailboxId, { id: 'source' }, policy);
+  assert.deepEqual(result.skippedExplicit, ['explicit']);
+  assert.equal(result.applied.length, MAX_GENERALIZED_MESSAGES);
+  assert.equal(result.truncated, true);
+  assert.ok(!result.applied.includes('other'));
+  const { classification } = service.classifyOne(user, result.applied[0]);
+  assert.equal(classification.primaryProjectId, project.id);
+  assert.equal(classification.projectResolution, 'confirmed');
+  assert.deepEqual(classification.projectCandidate, projectCandidate);
 });
