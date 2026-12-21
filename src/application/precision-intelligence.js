@@ -357,7 +357,7 @@ export class PrecisionIntelligenceService {
     const senderWide = policy?.scope === 'sender' && live(policy);
     const previousWide = previousPolicy?.scope === 'sender' && live(previousPolicy);
     const email = policy?.senderEmail || previousPolicy?.senderEmail;
-    const lookup = senderWide ? { limit: null } : {};
+    const lookup = senderWide || previousWide ? { limit: null } : {};
     const fromSender = this.store.listMessagesBySender(mailboxId, email, lookup);
     const candidates = senderWide || previousWide
       ? this.senderScopeCandidates(mailboxId, email, fromSender, lookup)
@@ -375,7 +375,7 @@ export class PrecisionIntelligenceService {
         skippedExplicit.push(candidate.id);
         continue;
       }
-      if (!senderWide && applied.length >= MAX_GENERALIZED_MESSAGES) continue;
+      if (!senderWide && !previousWide && applied.length >= MAX_GENERALIZED_MESSAGES) continue;
       this.classifyOne(mailboxUser, candidate);
       applied.push(candidate.id);
     }

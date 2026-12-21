@@ -643,6 +643,98 @@ test('narrowing a sender-scope policy reclassifies recipient mail under the new 
   }
 });
 
+test('narrowing a sender-scope policy reclassifies every previously matched mail', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'mail-intelligence-sender-scope-'));
+  const store = openStore(join(directory, 'mail.sqlite'));
+  try {
+    const mailbox = store.ensureMailbox({ key: 'jm@example.com', address: 'jm@example.com' });
+    const folder = store.ensureFolder({
+      mailboxId: mailbox.id,
+      graphId: 'inbox',
+      wellKnownName: 'inbox',
+      displayName: 'Inbox',
+    });
+    const project = store.createProject(mailbox.id, { name: '\uAE30\uC220\uC9C0\uC6D0' });
+    const fromIds = Array.from({ length: 160 }, (_, index) => `from-${index}`);
+    const addressedIds = Array.from({ length: 50 }, (_, index) => `addressed-${index}`);
+    const rows = [
+      graphMessage({ id: 'source-mail', subject: '\uBCF4\uB0B8 \uC6D0\uBCF8', to: ['owner@example.com'] }),
+      ...fromIds.map((id) => graphMessage({
+        id,
+        subject: `\uBC1C\uC2E0 ${id}`,
+        to: ['owner@example.com'],
+        conversationId: `from-${id}`,
+      })),
+      ...addressedIds.map((id) => graphMessage({
+        id,
+        from: 'owner@example.com',
+        subject: `\uC218\uC2E0 ${id}`,
+        to: [SENDER],
+        conversationId: `addressed-${id}`,
+      })),
+    ];
+    for (const message of rows) {
+      store.upsertNormalizedMessage({ mailboxId: mailbox.id, folderId: folder.id, message });
+    }
+    const wide = store.saveLearningPolicy(mailbox.id, {
+      policyKey: `${SENDER}|scope:sender`,
+      senderEmail: SENDER,
+      scope: 'sender',
+      subjectTokens: [],
+      overrides: {
+        primaryProjectId: project.id,
+        projectResolution: 'confirmed',
+        projectCandidate: {
+          projectId: project.id,
+          projectKey: project.projectKey,
+          name: project.name,
+          source: 'sender-scope',
+          confidence: 1,
+        },
+      },
+      sourceGraphId: 'source-mail',
+    });
+    const service = new PrecisionIntelligenceService({
+      store,
+      now: () => new Date('2026-09-28T01:00:00.000Z'),
+    });
+    const widened = service.applyPolicyToSimilar(
+      'jm@example.com',
+      mailbox.id,
+      store.getMessage(mailbox.id, 'source-mail'),
+      wide,
+      null,
+    );
+    const expected = [...fromIds, ...addressedIds].sort();
+    assert.deepEqual(widened.applied.sort(), expected);
+    const narrow = store.saveLearningPolicy(mailbox.id, {
+      policyKey: wide.policyKey,
+      senderEmail: SENDER,
+      scope: 'subject',
+      subjectTokens: ['\uC5C6\uB294\uD1A0\uD070', '\uB2E4\uB978\uD1A0\uD070'],
+      overrides: { priority: 'low' },
+      sourceGraphId: 'source-mail',
+    });
+    const narrowed = service.applyPolicyToSimilar(
+      'jm@example.com',
+      mailbox.id,
+      store.getMessage(mailbox.id, 'source-mail'),
+      narrow,
+      wide,
+    );
+    assert.deepEqual(narrowed.applied.sort(), expected);
+    assert.equal(narrowed.truncated, false);
+    assert.ok(expected.length > MAX_GENERALIZED_MESSAGES);
+    assert.ok(expected.length > 200);
+    for (const id of expected) {
+      assert.equal(store.getPrecisionClassification(mailbox.id, id).primaryProjectId, null);
+    }
+  } finally {
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('subject-scope generalization still stops at the generalization limit', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mail-intelligence-sender-scope-'));
   const store = openStore(join(directory, 'mail.sqlite'));
