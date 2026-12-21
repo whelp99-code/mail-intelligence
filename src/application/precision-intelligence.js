@@ -299,7 +299,11 @@ export class PrecisionIntelligenceService {
       const policyInput = message ? policyFromCorrection(message, savedCorrection) : null;
       const previousPolicy = policyInput && this.store.listLearningPolicies(mailbox.id)
         .find((item) => item.policyKey === policyInput.policyKey);
-      const policy = policyInput ? this.store.saveLearningPolicy(mailbox.id, policyInput) : null;
+      // A correction never narrows sender scope. Only saveLearningPolicy with a new scope does.
+      const policyForSave = previousPolicy?.scope === 'sender'
+        ? { ...policyInput, scope: 'sender', subjectTokens: [], subjectTemplate: '' }
+        : policyInput;
+      const policy = policyForSave ? this.store.saveLearningPolicy(mailbox.id, policyForSave) : null;
       const generalized = policy && message
         ? this.applyPolicyToSimilar(mailboxUser, mailbox.id, message, policy, previousPolicy)
         : { applied: [], skippedExplicit: [], truncated: false };
@@ -335,21 +339,43 @@ export class PrecisionIntelligenceService {
     });
   }
 
+  senderScopeCandidates(mailboxId, email, fromSender, lookup = {}) {
+    const seen = new Set(fromSender.map((item) => item?.id).filter(Boolean));
+    const addressed = [];
+    for (const id of this.store.listMessageIdsByRecipientEmail(mailboxId, email, lookup)) {
+      if (!id || seen.has(id)) continue;
+      const stored = this.store.getMessage(mailboxId, id);
+      if (!stored?.id) continue;
+      seen.add(stored.id);
+      addressed.push(stored);
+    }
+    return fromSender.concat(addressed);
+  }
+
   applyPolicyToSimilar(mailboxUser, mailboxId, message, policy, previousPolicy) {
-    const candidates = this.store.listMessagesBySender(mailboxId, policy.senderEmail);
+    const live = (item) => item && item.active !== 0 && item.active !== false;
+    const senderWide = policy?.scope === 'sender' && live(policy);
+    const previousWide = previousPolicy?.scope === 'sender' && live(previousPolicy);
+    const email = policy?.senderEmail || previousPolicy?.senderEmail;
+    const lookup = senderWide || previousWide ? { limit: null } : {};
+    const fromSender = this.store.listMessagesBySender(mailboxId, email, lookup);
+    const candidates = senderWide || previousWide
+      ? this.senderScopeCandidates(mailboxId, email, fromSender, lookup)
+      : fromSender;
     const applied = [];
     const skippedExplicit = [];
     let considered = 0;
     for (const candidate of candidates) {
       if (!candidate?.id || candidate.id === message.id) continue;
-      if (!policyMatches(candidate, policy)
+      if (!senderWide
+        && !policyMatches(candidate, policy)
         && !(previousPolicy && policyMatches(candidate, previousPolicy))) continue;
       considered += 1;
       if (this.store.getPrecisionCorrection(mailboxId, candidate.id)) {
         skippedExplicit.push(candidate.id);
         continue;
       }
-      if (applied.length >= MAX_GENERALIZED_MESSAGES) continue;
+      if (!senderWide && !previousWide && applied.length >= MAX_GENERALIZED_MESSAGES) continue;
       this.classifyOne(mailboxUser, candidate);
       applied.push(candidate.id);
     }

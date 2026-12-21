@@ -1049,8 +1049,25 @@ export class SQLiteMailStore {
         AND lower(m.sender_email) = ?
       ORDER BY COALESCE(m.received_at, m.sent_at, m.first_seen_at) DESC, m.id DESC
       LIMIT ?
-    `).all(mailboxId, sender, boundedLimit(limit, 200, 500));
+    `).all(mailboxId, sender, limit == null ? -1 : boundedLimit(limit, 200, 500));
     return rows.map((row) => rowToMessage(row, this.recipientsFor(row.id)));
+  }
+
+  listMessageIdsByRecipientEmail(mailboxId, email, { limit = 200 } = {}) {
+    const address = normalizeEmail(email);
+    if (!address) return [];
+    return this.db.prepare(`
+      SELECT m.graph_id
+      FROM messages m
+      JOIN message_recipients r ON r.message_id = m.id
+      WHERE m.mailbox_id = ?
+        AND m.deleted_at IS NULL
+        AND r.recipient_type IN ('to', 'cc', 'bcc')
+        AND r.email_norm = ?
+      GROUP BY m.id
+      ORDER BY COALESCE(m.received_at, m.sent_at, m.first_seen_at) DESC, m.id DESC
+      LIMIT ?
+    `).all(mailboxId, address, limit == null ? -1 : boundedLimit(limit, 200, 500)).map((row) => row.graph_id);
   }
 
   listSentMessages(mailboxId, { limit = 50, query = '' } = {}) {
@@ -1146,6 +1163,13 @@ export class SQLiteMailStore {
     if (!policy.overrides || !Object.keys(policy.overrides).length) {
       throw new Error('Learning policy requires at least one override.');
     }
+    const scope = policy.scope == null || policy.scope === '' ? 'subject' : policy.scope;
+    if (scope !== 'subject' && scope !== 'sender') {
+      throw new Error('Learning policy scope must be subject or sender.');
+    }
+    if (scope === 'sender' && Array.isArray(policy.subjectTokens) && policy.subjectTokens.length > 0) {
+      throw new Error('Sender-scope learning policy cannot carry subject tokens.');
+    }
     const now = policy.savedAt || this.now();
     let savedId = 0;
     this.transaction(() => {
@@ -1172,7 +1196,8 @@ export class SQLiteMailStore {
           source_graph_id = excluded.source_graph_id,
           policy_version = excluded.policy_version,
           active = 1,
-          updated_at = excluded.updated_at
+          updated_at = excluded.updated_at,
+          scope = excluded.scope
       `).run(
         mailboxId,
         policy.policyKey,
@@ -1204,7 +1229,7 @@ export class SQLiteMailStore {
         jsonText(policy.overrides, {}),
         policy.sourceGraphId || '',
         now,
-        policy.scope ?? 'subject',
+        scope,
       );
       this.audit('precision.learning_policy.saved', {
         entityType: 'learning_policy',
@@ -1212,6 +1237,7 @@ export class SQLiteMailStore {
         payload: {
           policyKey: policy.policyKey,
           version,
+          scope,
           sourceGraphId: policy.sourceGraphId || '',
         },
       });

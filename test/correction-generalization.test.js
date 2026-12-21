@@ -296,15 +296,15 @@ test('#132 sender policies retain project fields and bound reclassification', as
     sourceGraphId: 'source',
     overrides: { primaryProjectId: project.id, projectResolution: 'confirmed', projectCandidate },
   };
-  assert.throws(() => store.saveLearningPolicy(mailboxId, { ...input, subjectTokens: ['topic'] }), /CHECK/);
+  assert.throws(() => store.saveLearningPolicy(mailboxId, { ...input, subjectTokens: ['topic'] }), /cannot carry subject tokens/);
   const policy = store.saveLearningPolicy(mailboxId, input);
   assert.equal(policy.scope, 'sender');
   assert.ok(policyMatches({ from: 'Vendor <VENDOR@example.com>', subject: '' }, policy));
   assert.equal(policyMatches({ from: 'other@example.com' }, policy), false);
   const result = service.applyPolicyToSimilar(user, mailboxId, { id: 'source' }, policy);
   assert.deepEqual(result.skippedExplicit, ['explicit']);
-  assert.equal(result.applied.length, MAX_GENERALIZED_MESSAGES);
-  assert.equal(result.truncated, true);
+  assert.equal(result.applied.length, MAX_GENERALIZED_MESSAGES + 1);
+  assert.equal(result.truncated, false);
   assert.ok(!result.applied.includes('other'));
   const { classification } = service.classifyOne(user, result.applied[0]);
   assert.equal(classification.primaryProjectId, project.id);
