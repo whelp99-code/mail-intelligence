@@ -17,6 +17,15 @@ async function exists(path) {
   }
 }
 
+test('local Node major matches every CI node-version', async () => {
+  const major = (await read('.nvmrc')).trim();
+  assert.equal(major, '22');
+  const ci = await read('.github/workflows/ci.yml');
+  const versions = [...ci.matchAll(/^\s*node-version:\s*['"]?(\d+)['"]?\s*$/gm)];
+  assert.ok(versions.length > 0);
+  for (const [, version] of versions) assert.equal(version, major);
+});
+
 test('approved planning baseline, historical release, current release and project rules remain present', async () => {
   const required = [
     'AGENTS.md',
@@ -212,6 +221,7 @@ test('CI is blocking and CD only creates a manually verified package', async () 
   assert.doesNotMatch(cd, /^\s*(?:ssh|scp|sudo|systemctl|pm2|nohup|pkill)\b/im);
   assert.doesNotMatch(cd, /environment:\s*(?:production|staging)/i);
   assert.match(cd, /npm run verify:v1\.2\.2/);
+  assert.match(cd, /^\s*cp .*\.nvmrc .*dist\/$/m);
   assert.match(cd, /No SSH, server restart, deployment, mail mutation, or external publication was performed/);
 });
 

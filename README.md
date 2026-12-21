@@ -277,13 +277,16 @@ printf 'http://%s:3010\n' "$(tailscale ip -4 | head -n1)"
 요구사항:
 
 - Ubuntu
-- Node.js 22 이상
+- 개발 및 CI 테스트는 Node.js 22.x 최신 패치 버전을 사용한다 (최소 22.16).
 - npm
 - 선택 사항: Microsoft Entra App Registration
 - 선택 사항: OpenAI Codex CLI 또는 xAI Grok CLI
 
+Node.js 26.8.2에서 `node --test test/project-import-followup.test.js`를 실행하면 합성 DB의 `node:sqlite` 백업 완료를 기다리다가 멈추는 현상이 관찰됐다 ([#130](https://github.com/whelp99-code/mail-intelligence/issues/130)). 이 경우 저장소 루트에서 `.nvmrc`에 지정한 Node.js 22로 전환한 뒤 `npm ci`와 `npm test`를 다시 실행한다.
+
 ```bash
 cd /home/jm/orca/projects/mail-intelligence
+if command -v nvm >/dev/null; then nvm install && nvm use; fi
 npm ci
 npm run verify:v1.2.2
 npm start
