@@ -132,7 +132,7 @@ test('policyFromCorrection always emits subject scope', () => {
   assert.deepEqual(built.subjectTokens, ['gs인증', '기능정리', '요청']);
 });
 
-test('migration 019 defaults existing learning policies to subject scope', () => {
+test('migrations 019 and 020 default existing policies and revisions to subject scope', () => {
   const db = new DatabaseSync(':memory:');
   try {
     db.exec('PRAGMA foreign_keys = OFF');
@@ -143,9 +143,36 @@ test('migration 019 defaults existing learning policies to subject scope', () =>
       ) VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(1, 'legacy-key', SENDER, '{"priority":"low"}', 'legacy-mail', 't0', 't0');
     db.exec(readFileSync(new URL('../migrations/019_learning_policy_scope.sql', import.meta.url), 'utf8'));
+    db.exec(`INSERT INTO precision_learning_policy_events
+      (policy_id, mailbox_id, policy_version, overrides_json, source_graph_id, saved_at)
+      VALUES (1, 1, 1, '{}', 'legacy-mail', 't0')`);
+    db.exec(readFileSync(new URL('../migrations/020_learning_policy_event_scope.sql', import.meta.url), 'utf8'));
+    assert.equal(db.prepare('SELECT scope FROM precision_learning_policy_events').get().scope, 'subject');
     assert.equal(db.prepare('SELECT scope FROM precision_learning_policies').get().scope, 'subject');
   } finally {
     db.close();
+  }
+});
+
+test('changing scope preserves each policy revision and audit payload', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'mail-policy-history-'));
+  const store = openStore(join(directory, 'mail.sqlite'));
+  try {
+    const mailbox = store.ensureMailbox({ key: 'jm@example.com', address: 'jm@example.com' });
+    const policy = { policyKey: 'same-key', senderEmail: SENDER, overrides: { priority: 'low' }, sourceGraphId: 'mail' };
+    store.saveLearningPolicy(mailbox.id, policy);
+    store.saveLearningPolicy(mailbox.id, { ...policy, scope: 'sender' });
+    const expected = [[1, 'subject'], [2, 'sender']];
+    const events = store.db.prepare('SELECT policy_version, scope FROM precision_learning_policy_events ORDER BY id').all();
+    assert.deepEqual(events.map(row => [row.policy_version, row.scope]), expected);
+    const audits = store.db.prepare("SELECT payload_json FROM audit_events WHERE event_type = 'precision.learning_policy.saved' ORDER BY id").all();
+    assert.deepEqual(audits.map(row => {
+      const { version, scope } = JSON.parse(row.payload_json);
+      return [version, scope];
+    }), expected);
+  } finally {
+    store.close();
+    await rm(directory, { recursive: true, force: true });
   }
 });
 

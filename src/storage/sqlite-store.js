@@ -1230,7 +1230,7 @@ export class SQLiteMailStore {
         jsonText(policy.overrides, {}),
         policy.sourceGraphId || '',
         now,
-        policy.scope ?? 'subject',
+        scope,
       );
       this.audit('precision.learning_policy.saved', {
         entityType: 'learning_policy',
@@ -1238,6 +1238,7 @@ export class SQLiteMailStore {
         payload: {
           policyKey: policy.policyKey,
           version,
+          scope,
           sourceGraphId: policy.sourceGraphId || '',
         },
       });
