@@ -221,6 +221,7 @@ test('CI is blocking and CD only creates a manually verified package', async () 
   assert.doesNotMatch(cd, /^\s*(?:ssh|scp|sudo|systemctl|pm2|nohup|pkill)\b/im);
   assert.doesNotMatch(cd, /environment:\s*(?:production|staging)/i);
   assert.match(cd, /npm run verify:v1\.2\.2/);
+  assert.match(cd, /^\s*cp .*\.nvmrc .*dist\/$/m);
   assert.match(cd, /No SSH, server restart, deployment, mail mutation, or external publication was performed/);
 });
 

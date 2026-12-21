@@ -44,7 +44,7 @@ jobs:
           ARTIFACT_NAME="${APP_NAME}-${COMMIT_SHA:0:7}"
           mkdir -p dist
           cp -r server.mjs src scripts schemas test docs migrations deploy .github AGENTS.md README.md package.json package-lock.json dist/
-          cp .gitignore .eslintrc.json .stylelintrc.json .htmlhintrc dist/
+          cp .nvmrc .gitignore .eslintrc.json .stylelintrc.json .htmlhintrc dist/
           cp .outlook-config.json.example dist/
           cat > dist/VERSION.json <<JSON
           {
