@@ -5,6 +5,7 @@ import {
   EVIDENCE_NORMALIZATION_VERSION,
   NEXT_ACTORS,
   PRIORITIES,
+  PROJECT_REVIEW_REASONS,
   WORK_STATES,
   classificationFingerprint,
   splitMessageHistory,
@@ -162,11 +163,21 @@ function projectObservation(message, row, projects) {
   const suspicious = texts.some(text =>
     /ignore|disregard|override|system prompt|instructions?|project[_ ]?id|classify|assign to|link (?:this|to)|select project|무시|지시|프롬프트|분류|연결하|연결해|배정해|지정해/i.test(text.normalize('NFKC')));
   // Require an independent registry cue in the span or the prior conversation.
-  const cues = [match?.name, ...(match?.aliases || [])].filter(Boolean)
-    .flatMap(name => name.toLowerCase().split(/[^\p{L}\p{N}]+/u))
-    .filter(term => term.length >= 3 && !['project', '프로젝트'].includes(term));
-  const context = [quote?.exactText, ...texts.slice(2)].join(' ').toLowerCase();
-  const corroborated = cues.some(term => context.includes(term));
+  const tokens = text => text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+  const terms = project => [project?.name, ...(project?.aliases || [])].filter(Boolean).flatMap(tokens);
+  const excluded = new Set(['project', '프로젝트', ...projects
+    .filter(item => item !== match && (!item.status || item.status === 'active')).flatMap(terms)]);
+  const context = new Set(texts.slice(2).flatMap(tokens));
+  if (quote) {
+    // A quote may start or end in the middle of a source token.
+    const source = llmSourceText(message)[quote.sourceField];
+    for (const token of source.matchAll(/[\p{L}\p{M}\p{N}]+/gu)) {
+      if (token.index >= quote.start && token.index + token[0].length <= quote.end) {
+        context.add(token[0].toLowerCase());
+      }
+    }
+  }
+  const corroborated = terms(match).some(term => [...term].length >= 2 && !excluded.has(term) && context.has(term));
   const linked = corroborated && p.decision === 'existing' && match && quote && !suspicious
     && Math.min(row.confidence, p.confidence) >= 0.9;
   return {
@@ -296,6 +307,7 @@ export function mergeLlmClassification(classification = {}, observation = {}, me
   };
   const project = observation.project;
   if (project) {
+    next.reviewReasons = reviewReasons.filter(reason => !PROJECT_REVIEW_REASONS.includes(reason));
     next.primaryProjectId = project.primaryProjectId;
     next.projectResolution = project.projectResolution;
     next.projectCandidate = project.projectCandidate;

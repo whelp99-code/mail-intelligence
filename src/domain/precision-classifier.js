@@ -2007,8 +2007,13 @@ function reconciledReviewStatus(classification, next) {
   return 'auto';
 }
 
-export function refreshProjectResolution(classification, rules) {
-  if (classification.projectCandidate?.source === 'ai') return classification;
+function retainAiProject(classification, projects) {
+  return classification.projectCandidate?.source === 'ai' && (classification.primaryProjectId == null
+    || projects.some(project => project.id === classification.primaryProjectId && (!project.status || project.status === 'active')));
+}
+
+export function refreshProjectResolution(classification, rules, projects = []) {
+  if (retainAiProject(classification, projects)) return classification;
   const next = withProjectResolution(classification, rules);
   next.reviewStatus = reconciledReviewStatus(classification, next);
   next.analyzedAt = rules.analyzedAt;
@@ -2113,7 +2118,7 @@ export function reconcileStoredAiProjectDecision({ message, classification, proj
     };
   } else {
     if (['confirmed', 'corrected'].includes(classification.reviewStatus)
-      || classification.projectCandidate?.source === 'ai' || classification.source === 'user-corrected') return classification;
+      || retainAiProject(classification, projects) || classification.source === 'user-corrected') return classification;
     const resolved = resolveProjectWithPeers(message, projects, peers);
     // Conflicts abstain; order the retained evidence by registry ID, never by score.
     resolved.projectCandidate?.matches?.sort((left, right) => left.projectId - right.projectId);

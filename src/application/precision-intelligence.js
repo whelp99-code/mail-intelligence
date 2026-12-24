@@ -183,7 +183,7 @@ export class PrecisionIntelligenceService {
     if (keepAi && options.refreshProjects === true) {
       const rules = classifyMessage(message, { projects, mailboxAddress: mailbox.address || mailbox.mailbox_key,
         mailboxAddresses, now: options.now || this.now() });
-      automatic = refreshProjectResolution(previous, rules);
+      automatic = refreshProjectResolution(previous, rules, projects);
     }
     const correction = this.store.getPrecisionCorrection(mailbox.id, message.id);
     const learnedPolicy = correction ? null : this.matchingPolicy(mailbox.id, message);

@@ -6,7 +6,7 @@ import {
   mergeLlmClassification,
   parsePrecisionLlmResponse,
 } from '../src/domain/precision-llm.js';
-import { classifyMessage } from '../src/domain/precision-classifier.js';
+import { classifyMessage, refreshProjectResolution, reconcileStoredAiProjectDecision } from '../src/domain/precision-classifier.js';
 
 const greeting = {
   id: 'greet-1',
@@ -142,4 +142,28 @@ test('#135 synthetic holdout compares rules and synthetic provider predictions w
     assert.equal(merged.primaryProjectId, labels[id]);
   }
   assert.deepEqual({ before, after }, { before: 7, after: 8 });
+});
+
+test('#135 AI links require distinct whole cues and an active registry entry', () => {
+  const projects = [{ id: 7, name: 'Meridian Migration', aliases: ['한빛'] }, { id: 8, name: 'Orion Migration' }];
+  for (const [subject, expected] of [
+    ['Migration progress', null], ['SuperMeridian progress', null], ['한빛 progress', 7],
+  ]) {
+    const message = { id: 'sample', subject };
+    const evidence = subject.replace(/^Super/, '');
+    const raw = JSON.stringify({ messages: [{
+      id: message.id, workState: 'reference', nextActor: 'none', priority: 'low', confidence: 0.97, evidence,
+      project: { decision: 'existing', id: 7, confidence: 0.98, evidence },
+    }] });
+    const rules = classifyMessage(message, { projects });
+    rules.reviewReasons = ['multiple_project_matches', 'project_conflict_requires_review', 'independent'];
+    const merged = mergeLlmClassification(rules, parsePrecisionLlmResponse(raw, [message], projects).accepted[0]);
+    assert.equal(merged.primaryProjectId, expected);
+    assert.deepEqual(merged.reviewReasons.filter(reason => rules.reviewReasons.includes(reason)), ['independent']);
+    if (expected) {
+      const archived = [{ ...projects[0], status: 'archived' }];
+      assert.equal(refreshProjectResolution(merged, classifyMessage(message, { projects: archived }), archived).primaryProjectId, null);
+      assert.equal(reconcileStoredAiProjectDecision({ message, classification: merged, projects: archived }).primaryProjectId, null);
+    }
+  }
 });

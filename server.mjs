@@ -2237,6 +2237,7 @@ async function classifyLatestWithLlm({ limit = 8, force = false, messageIds = []
       force,
     });
   if (!messages.length) {
+    lastClassification = { status: 'ok', rejected: 0, code: '' };
     return {
       provider,
       model,
@@ -3127,6 +3128,7 @@ async function handleApi(req, res) {
           ai
         };
       }
+      while (llmClassificationInFlight) await llmClassificationInFlight;
       return json(res, 200, {
         ...data,
         classification: classificationStatus(),
