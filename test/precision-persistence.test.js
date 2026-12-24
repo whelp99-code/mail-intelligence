@@ -72,7 +72,7 @@ function seedAcceptedAi(store, service, mailbox, folder, item, confidence = 0.48
   store.upsertNormalizedMessage({ mailboxId: mailbox.id, folderId: folder.id, message: item });
   const message = store.getMessage(mailbox.id, item.graphId);
   const raw = JSON.stringify({ messages: [{
-    id: message.id,
+    id: 'm1',
     workState: 'waiting',
     nextActor: 'external_party',
     priority: 'high',

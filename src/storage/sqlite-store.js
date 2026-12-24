@@ -20,6 +20,7 @@ import {
 import { deriveOperationalClassification } from '../domain/operational-classification.js';
 import { planNotionProjectSync } from '../domain/project-registry-diagnostic.js';
 import { PROJECT_REVIEW_REASONS } from '../domain/precision-classifier.js';
+import { AI_PROJECT_SOURCE, isAiProjectDecision } from '../domain/precision-llm-project.js';
 import { normalizeIntelligentSearchToken, tokenizeIntelligentSearchText } from '../domain/intelligent-search.js';
 import { planProjectRegistration, planProjectBatch, normalizeProjectKey, normalizeProjectName } from '../domain/project-registration.js';
 import {
@@ -42,6 +43,13 @@ const PRECISION_NEXT_ACTORS = new Set([
 ]);
 const PRECISION_PRIORITIES = new Set(['critical', 'high', 'normal', 'low']);
 const PRECISION_PROJECT_RESOLUTIONS = new Set(['confirmed', 'candidate', 'unassigned', 'review_required']);
+// The provider never saw the mail, so it is asked again as soon as the provider is back.
+const PROVIDER_OUTAGES = JSON.stringify([
+  'OAUTH_PROVIDER_NOT_INSTALLED', 'OAUTH_PROVIDER_NOT_AUTHENTICATED', 'OAUTH_RELOGIN_REQUIRED',
+]);
+// An exhausted quota and a mail that breaks the CLI look the same: asked again once a day, for a week.
+const UNCLEAR_FAILURES = JSON.stringify(['OAUTH_PROVIDER_EXEC_FAILED', 'OAUTH_PROVIDER_TIMEOUT']);
+const DAY_MS = 86_400_000;
 const PRECISION_DUE = new Set(['exact', 'date', 'relative', 'ambiguous', 'none']);
 
 function isoNow() {
@@ -1136,9 +1144,20 @@ export class SQLiteMailStore {
               AND a.model = ?
               AND a.prompt_version = ?
               AND a.source IN ('ai', 'rules-fallback')
+              -- A provider that could not run says nothing about the mail, so it is tried again.
+              AND COALESCE(a.error_code, '') NOT IN (SELECT value FROM json_each(?))
+              AND NOT (COALESCE(a.error_code, '') IN (SELECT value FROM json_each(?)) AND a.updated_at <= ? AND a.created_at > ?)
+              -- "A deal we do not track yet" is asked again once a project has been registered since.
+              AND (json_extract(pc.project_candidate_json, '$.choice') IS NOT 'new' OR a.updated_at >= (
+                SELECT COALESCE(MAX(p.created_at), '') FROM projects p WHERE p.mailbox_id = m.mailbox_id))
           )
         )
-      ORDER BY m.first_seen_at DESC, m.id DESC
+      -- Unread mail first, so one that keeps failing cannot hold back the rest.
+      ORDER BY EXISTS (
+        SELECT 1 FROM message_analysis failed
+        WHERE failed.message_id = m.id AND failed.prompt_version = ? AND failed.error_code IN (
+          SELECT value FROM json_each(?) UNION SELECT value FROM json_each(?))
+      ), m.first_seen_at DESC, m.id DESC
       LIMIT ?
     `).all(
       mailboxId,
@@ -1146,6 +1165,13 @@ export class SQLiteMailStore {
       provider,
       model,
       promptVersion,
+      PROVIDER_OUTAGES,
+      UNCLEAR_FAILURES,
+      new Date(Date.parse(this.now()) - DAY_MS).toISOString(),
+      new Date(Date.parse(this.now()) - 7 * DAY_MS).toISOString(),
+      promptVersion,
+      PROVIDER_OUTAGES,
+      UNCLEAR_FAILURES,
       boundedLimit(limit, 8, 30),
     );
     return rows.map((row) => this.getMessage(mailboxId, row.graph_id)).filter(Boolean);
@@ -1314,6 +1340,30 @@ export class SQLiteMailStore {
     const message = this.getMessageRecord(mailboxId, graphId);
     if (!message) return [];
     return this.getAttachments(message.id);
+  }
+
+  /** Projects decided for the same counterpart in other threads by a person or a rule. The model never learns from its own answers. */
+  counterpartProjectHistory(mailboxId, message, { limit = 5 } = {}) {
+    const addresses = [...new Set((message.isOutgoing
+      ? (message.toRecipients || []).map((item) => item?.emailAddress?.address)
+      : [message.from]).map((value) => String(value || '').trim().toLowerCase()).filter((value) => value.includes('@')))];
+    if (!addresses.length) return [];
+    const slots = addresses.map(() => '?').join(', ');
+    return this.db.prepare(`
+      SELECT p.id AS projectId, p.name AS name, COUNT(DISTINCT COALESCE(NULLIF(m.conversation_id, ''), m.graph_id)) AS threads,
+        MAX(substr(m.received_at, 1, 10)) AS latest
+      FROM precision_classifications pc
+      JOIN messages m ON m.id = pc.message_id
+      JOIN projects p ON p.id = pc.primary_project_id
+      WHERE pc.mailbox_id = ? AND pc.project_resolution = 'confirmed' AND m.deleted_at IS NULL
+        AND COALESCE(json_extract(pc.project_candidate_json, '$.source'), '') != ?
+        AND m.graph_id != ? AND COALESCE(m.conversation_id, '') != ?
+        AND (lower(m.sender_email) IN (${slots}) OR EXISTS (
+          SELECT 1 FROM message_recipients r
+          WHERE r.message_id = m.id AND r.recipient_type = 'to' AND r.email_norm IN (${slots})))
+      GROUP BY p.id ORDER BY threads DESC, latest DESC, p.id LIMIT ?
+    `).all(mailboxId, AI_PROJECT_SOURCE, message.id, message.conversationId || '-', ...addresses, ...addresses, boundedLimit(limit, 5, 10))
+      .map((row) => ({ ...row }));
   }
 
   getThreadMessages(mailboxId, graphId, { limit = 100 } = {}) {
@@ -1642,7 +1692,15 @@ export class SQLiteMailStore {
     if (!PRECISION_DUE.has(classification.duePrecision || 'none')) throw new Error('Invalid due precision.');
     if (classification.primaryProjectId != null) {
       const project = this.getProject(mailboxId, classification.primaryProjectId);
-      if (!project || project.status !== 'active') throw new Error('Primary project must reference an active project in the same mailbox.');
+      // Mail about finished work belongs to its closed project: an AI decision may say so, and a project that
+      // closes later keeps the mail a person already filed there.
+      const closedWork = project?.status === 'archived' && (isAiProjectDecision(classification) || Boolean(this.db.prepare(`
+        SELECT 1 FROM precision_classifications WHERE message_id = ? AND primary_project_id = ?
+        UNION ALL SELECT 1 FROM precision_corrections WHERE message_id = ? AND json_extract(overrides_json, '$.primaryProjectId') = ?
+      `).get(message.id, project.id, message.id, project.id)));
+      if (!project || (project.status !== 'active' && !closedWork)) {
+        throw new Error('Primary project must reference an active project in the same mailbox.');
+      }
     }
     const fingerprint = String(classification.fingerprint || digest(jsonText(classification, {})));
     const existing = this.db.prepare('SELECT fingerprint FROM precision_classifications WHERE message_id = ?')

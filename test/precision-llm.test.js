@@ -20,7 +20,7 @@ const greeting = {
 test('LLM precision output is accepted only when evidence is an exact source span', () => {
   const raw = JSON.stringify({
     messages: [{
-      id: 'greet-1',
+      id: 'm1',
       workState: 'reference',
       nextActor: 'none',
       priority: 'low',
@@ -36,7 +36,7 @@ test('LLM precision output is accepted only when evidence is an exact source spa
 
   const missing = parsePrecisionLlmResponse(JSON.stringify({
     messages: [{
-      id: 'greet-1',
+      id: 'm1',
       workState: 'action_required',
       nextActor: 'me',
       priority: 'critical',
@@ -52,7 +52,7 @@ test('LLM precision output is accepted only when evidence is an exact source spa
 test('an invalid enum does not become a stored classification', () => {
   const parsed = parsePrecisionLlmResponse(JSON.stringify({
     messages: [{
-      id: 'greet-1',
+      id: 'm1',
       workState: 'urgent',
       nextActor: 'me',
       priority: 'high',
@@ -110,4 +110,15 @@ test('batch classification records provider failure without inventing a success'
   assert.equal(result.accepted.length, 0);
   assert.equal(result.rejected[0].code, 'OAUTH_PROVIDER_EXEC_FAILED');
   assert.equal(result.provider, 'xai-grok-oauth');
+});
+
+test('answers are matched to mail by batch position, in any order', () => {
+  const mails = ['first', 'second'].map((id) => ({ ...greeting, id, subject: `${id} mail subject` }));
+  const answer = (id, evidence) => ({ id, workState: 'reference', nextActor: 'none', priority: 'low', confidence: 0.9, evidence });
+  const parsed = parsePrecisionLlmResponse(JSON.stringify({ messages: [
+    answer('m2', 'second mail subject'), answer('m1', 'first mail subject'), answer('m3', 'first mail subject'),
+  ] }), mails);
+  assert.deepEqual(parsed.accepted.map((item) => [item.messageId, item.evidence.exactText]),
+    [['second', 'second mail subject'], ['first', 'first mail subject']]);
+  assert.deepEqual(parsed.rejected.map((item) => item.code), ['LLM_MESSAGE_UNKNOWN']);
 });

@@ -1,3 +1,5 @@
+import { isAiProjectDecision } from './precision-llm-project.js';
+
 export const WORKLINK_CANDIDATE_SOURCE = 'notion-worklink';
 export const WORKLINK_PROJECTION_PROVIDER = 'notion-worklink';
 export const WORKLINK_PROJECTION_VERSION = 'worklink-projection-v1';
@@ -15,6 +17,8 @@ export function isProtectedWorkLinkProjection(classification) {
   if (classification.source === 'user-corrected') return true;
   if (classification.reviewStatus === 'confirmed' || classification.reviewStatus === 'corrected') return true;
   if (classification.projectResolution === 'confirmed') return true;
+  // "None" from the model is a decision, not an empty slot for a link refresh to clear.
+  if (isAiProjectDecision(classification)) return true;
   if (!isWorkLinkDerivedClassification(classification) && classification.projectResolution !== 'unassigned') {
     return true;
   }

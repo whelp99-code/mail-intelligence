@@ -39,6 +39,7 @@ const MAX_PROCESS_OUTPUT_BYTES = 1024 * 1024;
 // catalog's fast path and is enough for schema-checked work-state JSON.
 const GROK_CLASSIFICATION_REASONING_EFFORT = 'low';
 const GROK_REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
+const CODEX_REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
 const FORBIDDEN_CODEX_ITEM_TYPES = new Set([
   'command_execution',
   'file_change',
@@ -364,6 +365,12 @@ function scanCodexEvents(raw) {
   }
 }
 
+function codexReasoningArgs(reasoningEffort) {
+  if (reasoningEffort === undefined) return [];
+  if (!CODEX_REASONING_EFFORTS.has(reasoningEffort)) throw new Error('Codex reasoning effort is unsupported.');
+  return ['-c', `model_reasoning_effort=${reasoningEffort}`];
+}
+
 function grokReasoningArgs(reasoningEffort) {
   const effort = reasoningEffort === undefined
     ? GROK_CLASSIFICATION_REASONING_EFFORT
@@ -432,6 +439,7 @@ export async function runOAuthCliProvider(provider, prompt, {
         '--sandbox',
         'read-only',
         ...(executableModel ? ['--model', executableModel] : []),
+        ...codexReasoningArgs(reasoningEffort),
         '--output-schema',
         resolve(schemaPath),
         '--output-last-message',

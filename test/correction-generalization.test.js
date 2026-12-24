@@ -175,7 +175,7 @@ test('a precision correction is recorded as feedback and applied to similar mail
       runProvider: async () => ({
         model: 'executed-grok',
         text: JSON.stringify({ messages: [{
-          id: aiMessage.id, workState: 'waiting', nextActor: 'external_party', priority: 'low',
+          id: 'm1', workState: 'waiting', nextActor: 'external_party', priority: 'low',
           confidence: 0.93, evidence: aiMessage.body, rationale: 'Synthetic model output.',
         }] }),
       }),

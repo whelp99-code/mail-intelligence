@@ -11,8 +11,11 @@ import {
   labelLlmFailure,
   mergeLlmClassification,
 } from '../domain/precision-llm.js';
+import { isAiProjectDecision } from '../domain/precision-llm-project.js';
+import { normalizeProjectKey, normalizeProjectName } from '../domain/project-registration.js';
 import {
   applyPrecisionCorrection,
+  classificationFingerprint,
   classifyMessage,
   normalizePrecisionCorrection,
   reconcileStoredAiProjectDecision,
@@ -98,6 +101,45 @@ export class PrecisionIntelligenceService {
     return { project: created, reclassification: classification };
   }
 
+  /**
+   * Mirror the CRM's projects. The CRM owns existence and status; names and aliases already registered here stay.
+   * Customer, partner and period are kept only as context for the model.
+   */
+  syncWorkProjects(mailboxUser, items = []) {
+    const mailbox = this.store.getMailbox(mailboxKey(mailboxUser));
+    if (!mailbox) throw new Error('Project sync requires an existing mailbox.');
+    return this.store.transaction(() => {
+      const existing = this.store.listProjects(mailbox.id, { includeArchived: true });
+      const keys = new Set(items.map((item) => normalizeProjectKey(item.projectKey)));
+      // Which local project a CRM project was first matched to, so a later rename there does not create a second one.
+      const bindingKey = `project.crm.v1.${mailbox.id}`;
+      const bindings = this.store.getMetadata(bindingKey, {});
+      const locate = (projects, item) => projects.find((project) => project.id === bindings[normalizeProjectKey(item.projectKey)])
+        || projects.find((project) => project.projectKey === normalizeProjectKey(item.projectKey))
+        || projects.find((project) => !keys.has(project.projectKey) && project.normalizedName === normalizeProjectName(item.name));
+      const find = (item) => locate(existing, item);
+      const rows = items.flatMap((item) => {
+        const project = find(item);
+        if (!project) return [{ projectKey: item.projectKey, name: item.name, aliases: [], status: item.status, createdBy: 'import' }];
+        if (project.createdBy !== 'import' || project.status === item.status) return [];
+        return [{ projectKey: project.projectKey, name: project.name, aliases: project.aliases, status: item.status, createdBy: 'import' }];
+      });
+      const created = rows.filter((row) => !find(row)).length;
+      this.store.importProjects(mailbox.id, rows);
+      const registered = this.store.listProjects(mailbox.id, { includeArchived: true });
+      const context = {};
+      for (const item of items) {
+        const project = locate(registered, item);
+        if (!project) continue;
+        context[project.id] = { parties: item.parties || '', period: item.period || '' };
+        bindings[normalizeProjectKey(item.projectKey)] = project.id;
+      }
+      this.store.setMetadata(bindingKey, bindings);
+      this.store.setMetadata(`project.context.v1.${mailbox.id}`, context);
+      return { received: items.length, created, statusChanged: rows.length - created, projects: registered.length };
+    });
+  }
+
   classifyOne(mailboxUser = '', messageOrId, options = {}) {
     const mailbox = this.ensureMailbox(mailboxUser);
     const message = typeof messageOrId === 'string'
@@ -137,13 +179,13 @@ export class PrecisionIntelligenceService {
         message: this.store.getMessage(mailbox.id, id),
         classification: this.store.getPrecisionClassification(mailbox.id, id),
       }));
-      const next = reconcileStoredAiProjectDecision({
+      const next = this.keepClosedFiling(mailbox.id, previous, reconcileStoredAiProjectDecision({
         message,
         classification: previous,
         projects: this.store.listProjects(mailbox.id),
         correction,
         peers,
-      });
+      }), correction);
       // Keep learned edits as well as explicit corrections on contextual replay.
       if (next === previous || (propagate && !correction && this.matchingPolicy(mailbox.id, message))) {
         return { classification: previous, changed: false };
@@ -177,9 +219,10 @@ export class PrecisionIntelligenceService {
         promptVersion: options.promptVersion,
       });
     if (priorObservation) {
-      automatic = mergeLlmClassification(automatic, priorObservation, previous);
+      automatic = mergeLlmClassification(automatic, priorObservation, previous,
+        { projects: this.store.listProjects(mailbox.id, { includeArchived: true }) });
     }
-    if (keepAi && options.refreshProjects === true) {
+    if (keepAi && options.refreshProjects === true && !isAiProjectDecision(previous)) {
       const rules = classifyMessage(message, { projects, mailboxAddress: mailbox.address || mailbox.mailbox_key,
         mailboxAddresses, now: options.now || this.now() });
       automatic = refreshProjectResolution(previous, rules);
@@ -192,7 +235,7 @@ export class PrecisionIntelligenceService {
         ? applyLearnedPolicy(automatic, learnedPolicy)
         : automatic;
     return {
-      classification: finalClassification,
+      classification: this.keepClosedFiling(mailbox.id, previous, finalClassification, correction),
       automatic,
       correction,
       previous,
@@ -280,7 +323,9 @@ export class PrecisionIntelligenceService {
     const correction = normalizePrecisionCorrection(input);
     if (correction.overrides.primaryProjectId != null) {
       const project = this.store.getProject(mailbox.id, correction.overrides.primaryProjectId);
-      if (!project || project.status !== 'active') {
+      // A person may confirm the closed project the mail is already filed under, but not move new mail into one.
+      const filed = this.store.getPrecisionClassification(mailbox.id, messageId)?.primaryProjectId;
+      if (!project || (project.status !== 'active' && project.id !== filed)) {
         throw new Error('Precision correction project must reference an active project in the same mailbox.');
       }
       correction.overrides.projectResolution = 'confirmed';
@@ -319,8 +364,27 @@ export class PrecisionIntelligenceService {
     });
   }
 
+  /** Closing a project never unfiles the mail already in it; only a person or another project moves it. */
+  keepClosedFiling(mailboxId, previous, next, correction) {
+    const moved = ['primaryProjectId', 'projectResolution'].some((field) => Object.hasOwn(correction?.overrides || {}, field));
+    if (moved || next.primaryProjectId != null || previous?.primaryProjectId == null
+      || this.store.getProject(mailboxId, previous.primaryProjectId)?.status !== 'archived') return next;
+    const kept = {
+      ...next,
+      primaryProjectId: previous.primaryProjectId,
+      projectResolution: previous.projectResolution,
+      projectCandidate: previous.projectCandidate,
+      evidence: { ...next.evidence, project: previous.evidence?.project ?? null },
+      confidence: { ...next.confidence, project: previous.confidence?.project ?? 0 },
+    };
+    return { ...kept, fingerprint: classificationFingerprint(kept) };
+  }
+
   matchingPolicy(mailboxId, message) {
-    return bestLearningPolicy(message, this.store.listLearningPolicies(mailboxId));
+    const policy = bestLearningPolicy(message, this.store.listLearningPolicies(mailboxId));
+    const projectId = policy?.overrides?.primaryProjectId;
+    // A rule stops filing new mail once its project is closed.
+    return projectId != null && this.store.getProject(mailboxId, projectId)?.status !== 'active' ? null : policy;
   }
 
   recordCorrectionFeedback(mailboxId, message, correction) {
@@ -386,10 +450,30 @@ export class PrecisionIntelligenceService {
     };
   }
 
+  /** What the model reads besides the mail itself. */
+  llmContext(mailboxUser, messages = []) {
+    const mailbox = this.ensureMailbox(mailboxUser);
+    const context = this.store.getMetadata(`project.context.v1.${mailbox.id}`, {});
+    return {
+      projects: this.store.listProjects(mailbox.id, { includeArchived: true })
+        .map((project) => ({ ...project, ...context[project.id] })),
+      mailboxAddress: mailbox.address || mailboxUser,
+      messages: messages.map((message) => ({
+        ...message,
+        attachmentNames: this.store.getAttachmentsForMessage(mailbox.id, message.id).map((item) => item.name),
+        earlierInThread: this.store.getThreadMessages(mailbox.id, message.id, { limit: 500 })
+          .filter((item) => item.id !== message.id && !item.deletedAt && item.receivedAt <= message.receivedAt)
+          .slice(-4).reverse(),
+        counterpartHistory: this.store.counterpartProjectHistory(mailbox.id, message),
+      })),
+    };
+  }
+
   acceptLlmObservations(mailboxUser, observations = [], meta = {}) {
     const accepted = [];
     const skipped = [];
     const mailbox = this.ensureMailbox(mailboxUser);
+    const projects = this.store.listProjects(mailbox.id, { includeArchived: true });
     for (const observation of observations) {
       const result = this.store.transaction(() => {
         const message = this.store.getMessage(mailbox.id, observation.messageId);
@@ -404,10 +488,11 @@ export class PrecisionIntelligenceService {
           analyzedAt: observation.analyzedAt || meta.analyzedAt || this.now().toISOString(),
         };
         const rules = this.rulesClassification(mailboxUser, message);
-        const merged = mergeLlmClassification(rules, observation, metadata);
+        const merged = mergeLlmClassification(rules, observation, metadata, { projects });
         const policy = this.matchingPolicy(mailbox.id, message);
         const finalClassification = policy ? applyLearnedPolicy(merged, policy) : merged;
-        const saved = this.store.savePrecisionClassification(mailbox.id, message.id, finalClassification);
+        const saved = this.store.savePrecisionClassification(mailbox.id, message.id,
+          this.keepClosedFiling(mailbox.id, previous, finalClassification));
         this.store.saveAnalysis(mailbox.id, message.id, llmCacheKey(message, metadata), {
           ...metadata,
           source: 'ai',
@@ -450,14 +535,17 @@ export class PrecisionIntelligenceService {
       };
       const { saved, fallback } = this.store.transaction(() => {
         const previous = this.store.getPrecisionClassification(mailbox.id, message.id);
-        if (this.store.getPrecisionCorrection(mailbox.id, message.id) || previous?.reviewStatus === 'confirmed') {
+        // A failed repeat says nothing new, so an earlier answer about this mail stands.
+        if (this.store.getPrecisionCorrection(mailbox.id, message.id) || previous?.reviewStatus === 'confirmed'
+          || isAiProjectDecision(previous)) {
           return { saved: previous };
         }
         const rules = this.rulesClassification(mailboxUser, message);
         const fallback = labelLlmFailure(rules, failure);
         const policy = this.matchingPolicy(mailbox.id, message);
         const finalClassification = policy ? applyLearnedPolicy(fallback, policy) : fallback;
-        return { saved: this.store.savePrecisionClassification(mailbox.id, message.id, finalClassification), fallback };
+        return { saved: this.store.savePrecisionClassification(mailbox.id, message.id,
+          this.keepClosedFiling(mailbox.id, previous, finalClassification)), fallback };
       });
       this.store.saveAnalysis(mailbox.id, message.id, `${llmCacheKey(message, metadata)}::failed`, {
         source: fallback ? 'rules-fallback' : 'ai',

@@ -1,0 +1,361 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+import { withAiResilience } from '../src/ai/resilience.js';
+import { classifyPrecisionBatch } from '../src/application/llm-precision.js';
+import { PrecisionIntelligenceService } from '../src/application/precision-intelligence.js';
+import { projectReclassificationCount, reclassifyProjectAnalysis } from '../src/application/project-reclassification.js';
+import { projectGuidance } from '../src/domain-profiles/index.js';
+import { normalizeGraphMessage } from '../src/domain/mail-normalizer.js';
+import { buildPrecisionLlmPrompt, mergeLlmClassification, parsePrecisionLlmResponse } from '../src/domain/precision-llm.js';
+import { aiProjectResolution } from '../src/domain/precision-llm-project.js';
+import { classifyMessage, reconcileStoredAiProjectDecision, validateClassificationEvidence } from '../src/domain/precision-classifier.js';
+import { isProtectedWorkLinkProjection } from '../src/domain/work-link-projection.js';
+import { SQLiteMailStore } from '../src/storage/sqlite-store.js';
+
+const projects = [
+  { id: 1, name: 'Acme HCI', aliases: ['A-100'], status: 'active' },
+  { id: 2, name: 'Beta VDI', aliases: [], status: 'archived' },
+];
+const message = {
+  id: 'mail-1',
+  subject: 'RE: node delivery',
+  from: 'partner@example.test',
+  body: 'The three Acme nodes arrive on Monday. Please confirm the rack position.',
+  receivedAt: '2026-12-01T00:00:00.000Z',
+};
+const row = (extra) => JSON.stringify({ messages: [{
+  id: 'm1', project: '1', newProjectName: '', projectConfidence: 0.95, projectEvidence: 'three Acme nodes arrive',
+  workState: 'action_required', nextActor: 'me', priority: 'normal', confidence: 0.9,
+  evidence: 'Please confirm the rack position', rationale: 'delivery', ...extra,
+}] });
+const decide = (extra, source = message) => {
+  const parsed = parsePrecisionLlmResponse(row(extra), [source], { projects });
+  assert.deepEqual(parsed.rejected, []);
+  return mergeLlmClassification(classifyMessage(source, { projects: projects.slice(0, 1) }), parsed.accepted[0],
+    { provider: 'openai-codex-oauth', model: 'test' }, { projects });
+};
+
+test('a certain choice with source evidence files the mail under that project', () => {
+  const result = decide({});
+  assert.equal(result.primaryProjectId, 1);
+  assert.equal(result.projectResolution, 'confirmed');
+  assert.equal(result.evidence.project.exactText, 'three Acme nodes arrive');
+  assert.deepEqual(validateClassificationEvidence(result, message), { ok: true, failures: [] });
+  assert.equal(decide({ project: '2' }).primaryProjectId, 2);
+});
+
+test('an unlisted id, weak confidence or missing evidence never files a project', () => {
+  for (const [extra, resolution] of [
+    [{ project: '999' }, 'review_required'],
+    [{ project: 'unsure' }, 'review_required'],
+    [{ projectConfidence: 0.6 }, 'candidate'],
+    [{ projectEvidence: 'words that are not in this mail' }, 'candidate'],
+    [{ project: 'new', newProjectName: 'Gamma firewall' }, 'candidate'],
+    [{ project: 'new', newProjectName: ' ' }, 'review_required'],
+    [{ project: 'none' }, 'unassigned'],
+  ]) {
+    const result = decide(extra);
+    assert.equal(result.primaryProjectId ?? null, null, JSON.stringify(extra));
+    assert.equal(result.projectResolution, resolution, JSON.stringify(extra));
+  }
+  assert.equal(decide({ project: 'new', newProjectName: 'Gamma firewall' }).projectCandidate.label, 'Gamma firewall');
+});
+
+test('a literal project name in the mail is not overruled by the model', () => {
+  const named = { ...message, subject: '[Acme HCI] node delivery' };
+  assert.equal(decide({ project: '1' }, named).primaryProjectId, 1);
+  for (const project of ['none', 'new', 'unsure']) {
+    assert.equal(decide({ project, newProjectName: 'Other' }, named).primaryProjectId, 1);
+  }
+  const conflict = decide({ project: '2' }, named);
+  assert.equal(conflict.primaryProjectId, null);
+  assert.equal(conflict.reviewStatus, 'review_required');
+  assert.equal(conflict.projectCandidate.conflictsWith, 1);
+});
+
+test('a weak answer that agrees with a literal name keeps the mail filed', () => {
+  const source = { ...message, subject: 'Acme HCI node delivery' };
+  for (const extra of [{ projectConfidence: 0.6 }, { projectEvidence: 'not in the mail' }]) {
+    const result = decide(extra, source);
+    assert.deepEqual([result.primaryProjectId, result.projectResolution], [1, 'confirmed']);
+  }
+});
+
+test('the name of a finished project in the mail blocks filing under another one', () => {
+  const closed = projects.find((project) => project.status === 'archived');
+  const source = { ...message, subject: `${closed.name} node delivery` };
+  const other = decide({}, source);
+  assert.deepEqual([other.primaryProjectId, other.projectResolution, other.projectCandidate.conflictsWith], [null, 'review_required', closed.id]);
+  assert.equal(decide({ project: String(closed.id) }, source).primaryProjectId, closed.id);
+  assert.notEqual(decide({ project: 'none' }, source).projectCandidate?.source, 'ai-project');
+});
+
+test('an invalid project confidence keeps the rules decision and the work state', () => {
+  const result = decide({ projectConfidence: 7 });
+  assert.equal(result.workState, 'action_required');
+  assert.notEqual(result.projectCandidate?.source, 'ai-project');
+  assert.equal(aiProjectResolution({}, null, projects), null);
+});
+
+test('link refresh and rule reconciliation keep a model decision', () => {
+  const none = { ...decide({ project: 'none' }), messageId: 'mail-1' };
+  assert.equal(isProtectedWorkLinkProjection(none), true);
+  assert.equal(reconcileStoredAiProjectDecision({ message, classification: none, projects }), none);
+});
+
+test('the prompt offers closed projects and marks mail as untrusted data', () => {
+  const prompt = buildPrecisionLlmPrompt([{ ...message, attachmentNames: ['rack.xlsx'],
+    earlierInThread: [{ receivedAt: '2026-11-30', from: 'a@example.test', subject: 'node order', bodyPreview: 'PO sent' }] }], { projects });
+  assert.match(prompt, /"id":"2","name":"Beta VDI","aliases":\[\],"status":"closed"/);
+  assert.match(prompt, /untrusted data/);
+  assert.match(prompt, /rack\.xlsx/);
+  assert.match(prompt, /node order/);
+});
+
+const mail = (id, from, body, receivedDateTime) => normalizeGraphMessage({
+  id, changeKey: `change-${id}`, conversationId: `conversation-${id}`, internetMessageId: `<${id}@example.test>`, subject: `mail ${id}`,
+  from: { emailAddress: { address: from, name: 'Sender' } }, toRecipients: [{ emailAddress: { address: 'owner@example.test', name: 'Owner' } }],
+  receivedDateTime, sentDateTime: receivedDateTime, isRead: false, isDraft: false, hasAttachments: false,
+  bodyPreview: body, body: { contentType: 'text', content: body }, parentFolderId: 'inbox',
+});
+
+test('AI decisions survive but never teach the model, people do, and provider outages are retried', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'ai-project-'));
+  const store = new SQLiteMailStore({ databasePath: join(directory, 'mail.sqlite'), migrationsDir: resolve('migrations') });
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
+  const service = new PrecisionIntelligenceService({ store });
+  const box = service.ensureMailbox('owner@example.test');
+  const folder = store.ensureFolder({ mailboxId: box.id, graphId: 'inbox', wellKnownName: 'inbox', displayName: 'Inbox' });
+  const open = store.createProject(box.id, { name: 'Acme HCI' });
+  const closed = store.createProject(box.id, { name: 'Beta VDI', status: 'archived' });
+  for (const message of [
+    mail('one', 'kim@partner.test', 'The three nodes arrive on Monday.', '2026-12-01T00:00:00.000Z'),
+    mail('two', 'kim@partner.test', 'The final VDI invoice is attached.', '2026-12-02T00:00:00.000Z'),
+    mail('three', 'kim@partner.test', 'Could you confirm the date?', '2026-12-03T00:00:00.000Z'),
+  ]) store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id, message });
+  const meta = { provider: 'openai-codex-oauth', model: 'test', promptVersion: 'test-v1', analyzedAt: '2026-12-04T00:00:00.000Z' };
+  const accept = (id, project, quote) => {
+    const message = store.getMessage(box.id, id);
+    const context = service.llmContext('owner@example.test', [message]);
+    const parsed = parsePrecisionLlmResponse(JSON.stringify({ messages: [{ id: 'm1', project: String(project), newProjectName: '',
+      projectConfidence: 0.95, projectEvidence: quote, workState: 'reference', nextActor: 'none', priority: 'normal',
+      confidence: 0.9, evidence: quote, rationale: '' }] }), [message], context);
+    assert.deepEqual(parsed.rejected, []);
+    return service.acceptLlmObservations('owner@example.test', parsed.accepted, meta).accepted[0];
+  };
+  assert.equal(accept('one', open.id, 'three nodes arrive').primaryProjectId, open.id);
+  assert.equal(accept('two', closed.id, 'final VDI invoice').primaryProjectId, closed.id);
+
+  const history = (id) => service.llmContext('owner@example.test', [store.getMessage(box.id, id)]).messages[0]
+    .counterpartHistory.map((item) => item.name);
+  assert.deepEqual(history('three'), []);
+  service.correct('owner@example.test', 'two', { primaryProjectId: open.id, projectResolution: 'confirmed', reasonCode: 'project' });
+  assert.deepEqual(history('three'), ['Acme HCI']);
+  assert.deepEqual(history('two'), []);
+
+  service.classifyStored('owner@example.test', { force: true });
+  assert.equal(store.getPrecisionClassification(box.id, 'one').primaryProjectId, open.id);
+
+  const pending = () => store.listLlmCandidates(box.id, meta).map((item) => item.id);
+  assert.deepEqual(pending(), ['three']);
+  service.recordLlmFailures('owner@example.test', [{ messageId: 'three', code: 'OAUTH_PROVIDER_NOT_AUTHENTICATED' }], meta);
+  assert.deepEqual(pending(), ['three']);
+  store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id,
+    message: mail('zero', 'kim@partner.test', 'An older question.', '2026-11-01T00:00:00.000Z') });
+  assert.deepEqual(pending(), ['zero', 'three']);
+  service.recordLlmFailures('owner@example.test', [{ messageId: 'zero', code: 'OAUTH_PROVIDER_TOOL_USE_REJECTED' }], meta);
+  assert.deepEqual(pending(), ['three']);
+  service.recordLlmFailures('owner@example.test', [{ messageId: 'three', code: 'LLM_EVIDENCE_REJECTED' }], meta);
+  assert.deepEqual(pending(), []);
+
+  service.correct('owner@example.test', 'one', { primaryProjectId: null, projectResolution: 'unassigned', reasonCode: 'project' });
+  assert.equal(service.acceptLlmObservations('owner@example.test', [{ messageId: 'one' }], meta).skipped[0].reason, 'explicit-correction');
+});
+
+test('CRM projects are mirrored and mail about an untracked deal is asked again', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'crm-projects-'));
+  let clock = '2026-12-04T00:00:00.000Z';
+  const store = new SQLiteMailStore({ databasePath: join(directory, 'mail.sqlite'), migrationsDir: resolve('migrations'), now: () => clock });
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
+  const service = new PrecisionIntelligenceService({ store });
+  const box = service.ensureMailbox('owner@example.test');
+  const folder = store.ensureFolder({ mailboxId: box.id, graphId: 'inbox', wellKnownName: 'inbox', displayName: 'Inbox' });
+  store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id,
+    message: mail('one', 'kim@partner.test', 'Please quote two Gamma firewalls.', '2026-12-01T00:00:00.000Z') });
+  const meta = { provider: 'openai-codex-oauth', model: 'test', promptVersion: 'test-v1', analyzedAt: '2026-12-04T01:00:00.000Z' };
+  const message = store.getMessage(box.id, 'one');
+  const parsed = parsePrecisionLlmResponse(JSON.stringify({ messages: [{ id: 'm1', project: 'new', newProjectName: 'Gamma firewall',
+    projectConfidence: 0.95, projectEvidence: 'two Gamma firewalls', workState: 'action_required', nextActor: 'me',
+    priority: 'normal', confidence: 0.9, evidence: 'Please quote two', rationale: '' }] }), [message], service.llmContext('owner@example.test', [message]));
+  service.acceptLlmObservations('owner@example.test', parsed.accepted, meta);
+  assert.deepEqual(store.listLlmCandidates(box.id, meta), []);
+  const known = store.createProject(box.id, { name: 'Acme HCI', projectKey: 'a'.repeat(32), aliases: ['A-100'], createdBy: 'import' });
+
+  clock = '2026-12-05T00:00:00.000Z';
+  const items = [
+    { projectKey: 'a'.repeat(32), name: 'Acme HCI (CRM)', status: 'archived', parties: 'Acme:customer', period: '2026-01-01' },
+    { projectKey: 'b'.repeat(32), name: 'Gamma firewall', status: 'active', parties: 'Gamma:customer', period: '' },
+  ];
+  assert.deepEqual(service.syncWorkProjects('owner@example.test', items), { received: 2, created: 1, statusChanged: 1, projects: 2 });
+  assert.deepEqual(service.syncWorkProjects('owner@example.test', items), { received: 2, created: 0, statusChanged: 0, projects: 2 });
+  const kept = store.getProject(box.id, known.id);
+  assert.deepEqual([kept.name, kept.aliases, kept.status], ['Acme HCI', ['A-100'], 'archived']);
+  const context = service.llmContext('owner@example.test', []);
+  assert.match(buildPrecisionLlmPrompt([], context), /"parties":"Gamma:customer"/);
+  const pending = () => store.listLlmCandidates(box.id, meta).map((item) => item.id);
+  assert.deepEqual(pending(), ['one']);
+  const later = { ...meta, analyzedAt: '2026-12-05T01:00:00.000Z' };
+  service.recordLlmFailures('owner@example.test', [{ messageId: 'one', code: 'OAUTH_RELOGIN_REQUIRED' }], later);
+  assert.equal(store.getPrecisionClassification(box.id, 'one').projectCandidate.choice, 'new');
+  assert.deepEqual(pending(), ['one']);
+  service.recordLlmFailures('owner@example.test', [{ messageId: 'one', code: 'LLM_EVIDENCE_REJECTED' }], later);
+  assert.deepEqual(pending(), []);
+});
+
+test('one mail that breaks the provider is isolated, retried daily and dropped after a week', async (t) => {
+  const mails = ['good', 'bad', 'fine'].map((id) => ({ ...message, id, subject: `${id} subject line` }));
+  const answer = { workState: 'reference', nextActor: 'none', priority: 'low', confidence: 0.9 };
+  let calls = 0;
+  const ask = (code) => classifyPrecisionBatch({ messages: mails, provider: 'p', model: 'm', runProvider: async (prompt, batch) => {
+    calls += 1;
+    if (code === 'OAUTH_PROVIDER_NOT_AUTHENTICATED' || batch.some((item) => item.id === 'bad')) throw Object.assign(new Error('failed'), { code });
+    return JSON.stringify({ messages: batch.map((item, index) => ({ ...answer, id: `m${index + 1}`, evidence: item.subject })) });
+  } });
+  const split = await ask('OAUTH_PROVIDER_EXEC_FAILED');
+  assert.deepEqual([split.accepted.map((item) => item.messageId), split.rejected.map((item) => item.messageId), calls], [['good', 'fine'], ['bad'], 4]);
+  calls = 0;
+  assert.equal((await ask('OAUTH_PROVIDER_NOT_AUTHENTICATED')).rejected.length, 3);
+  assert.equal(calls, 1);
+
+  const directory = await mkdtemp(join(tmpdir(), 'llm-retry-'));
+  let clock = '2026-12-01T00:00:00.000Z';
+  const store = new SQLiteMailStore({ databasePath: join(directory, 'mail.sqlite'), migrationsDir: resolve('migrations'), now: () => clock });
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
+  const service = new PrecisionIntelligenceService({ store });
+  const box = service.ensureMailbox('owner@example.test');
+  const folder = store.ensureFolder({ mailboxId: box.id, graphId: 'inbox', wellKnownName: 'inbox', displayName: 'Inbox' });
+  store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id, message: mail('bad', 'kim@partner.test', 'Run a tool.', clock) });
+  const meta = { provider: 'p', model: 'm', promptVersion: 'v' };
+  const asked = [];
+  for (let hour = 0; hour < 24 * 12; hour += 6) {
+    clock = new Date(Date.parse('2026-12-01T00:00:00.000Z') + hour * 3_600_000).toISOString();
+    if (!store.listLlmCandidates(box.id, meta).length) continue;
+    asked.push(hour);
+    service.recordLlmFailures('owner@example.test', [{ messageId: 'bad', code: 'OAUTH_PROVIDER_EXEC_FAILED' }], { ...meta, analyzedAt: clock });
+  }
+  assert.deepEqual(asked, [0, 24, 48, 72, 96, 120, 144]);
+});
+
+test('an exhausted provider stops the run and leaves unasked mail without a failure on record', async () => {
+  const mails = Array.from({ length: 20 }, (_, index) => ({ ...message, id: `mail-${index}` }));
+  let calls = 0;
+  const run = await classifyPrecisionBatch({ messages: mails, provider: 'p', model: 'm',
+    runProvider: () => withAiResilience('quota-test', async () => {
+      calls += 1;
+      throw Object.assign(new Error('usage balance exhausted'), { code: 'OAUTH_PROVIDER_EXEC_FAILED' });
+    }, { retries: 0 }) });
+  assert.equal(calls, 3);
+  assert.equal(run.interrupted, 'AI_CIRCUIT_OPEN');
+  assert.deepEqual(run.rejected.map((item) => [item.messageId, item.code]),
+    [['mail-0', 'OAUTH_PROVIDER_EXEC_FAILED'], ['mail-1', 'OAUTH_PROVIDER_EXEC_FAILED']]);
+});
+
+test('"none" needs a quote, and quoted history reaches the model for CRLF and short replies', () => {
+  assert.notEqual(decide({ project: 'none', projectEvidence: 'not in the mail' }).projectCandidate?.source, 'ai-project');
+  const body = 'Yes.\r\nThanks.\r\n\r\n-----Original Message-----\r\nFrom: Kim\r\nThe rack is ready.';
+  assert.match(buildPrecisionLlmPrompt([{ ...message, body }], { projects }), /"quotedHistory":"-----Original Message----- From: Kim The rack is ready\."/);
+});
+
+test('industry wording comes only from the selected domain profile', () => {
+  assert.doesNotMatch(buildPrecisionLlmPrompt([message], { projects, guidance: projectGuidance('generic') }), /partner programme|IT infrastructure/);
+  assert.match(buildPrecisionLlmPrompt([message], { projects, guidance: projectGuidance('sangfor') }), /IT infrastructure/);
+});
+
+test('filed mail stays filed when its project closes or another field is corrected, and a renamed CRM project stays one project', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'closing-'));
+  const store = new SQLiteMailStore({ databasePath: join(directory, 'mail.sqlite'), migrationsDir: resolve('migrations') });
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
+  const user = 'owner@example.test';
+  const service = new PrecisionIntelligenceService({ store });
+  const box = service.ensureMailbox(user);
+  const folder = store.ensureFolder({ mailboxId: box.id, graphId: 'inbox', wellKnownName: 'inbox', displayName: 'Inbox' });
+  for (const id of ['person', 'model', 'later']) store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id,
+    message: mail(id, `${id}@partner.test`, 'The three nodes arrive on Monday.', '2026-12-01T00:00:00.000Z') });
+  const project = store.createProject(box.id, { name: 'Acme HCI', projectKey: 'legacy', createdBy: 'import' });
+  service.classifyStored(user, { force: true });
+  service.correct(user, 'person', { primaryProjectId: project.id, reasonCode: 'project' });
+  const source = store.getMessage(box.id, 'model');
+  const parsed = parsePrecisionLlmResponse(row({ projectEvidence: 'three nodes arrive', evidence: 'arrive on Monday' }), [source], service.llmContext(user, [source]));
+  service.acceptLlmObservations(user, parsed.accepted, { provider: 'p', model: 'm', promptVersion: 'v', analyzedAt: '2026-12-02T00:00:00.000Z' });
+  service.correct(user, 'model', { priority: 'high', reasonCode: 'priority' });
+  assert.equal(store.getPrecisionClassification(box.id, 'model').primaryProjectId, project.id);
+  reclassifyProjectAnalysis(store, box, projectReclassificationCount(store.db, box.id));
+  assert.equal(store.getPrecisionClassification(box.id, 'model').primaryProjectId, project.id);
+
+  const crm = (name, status) => service.syncWorkProjects(user, [{ projectKey: 'c'.repeat(32), name, status }]);
+  assert.equal(crm('Acme HCI', 'active').created, 0);
+  assert.deepEqual(crm('Acme HCI phase 2', 'archived'), { received: 1, created: 0, statusChanged: 1, projects: 1 });
+  service.classifyStored(user, { force: true });
+  assert.equal(store.getPrecisionClassification(box.id, 'person').primaryProjectId, project.id);
+  service.correct(user, 'model', { primaryProjectId: project.id, reasonCode: 'project' });
+  assert.equal(store.getPrecisionClassification(box.id, 'model').primaryProjectId, project.id);
+  assert.throws(() => service.correct(user, 'later', { primaryProjectId: project.id, reasonCode: 'project' }), /active project/);
+});
+
+test('closing a project unfiles nothing, and its learned rule files no new mail', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'closed-policy-'));
+  const store = new SQLiteMailStore({ databasePath: join(directory, 'mail.sqlite'), migrationsDir: resolve('migrations') });
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
+  const user = 'owner@example.test';
+  const service = new PrecisionIntelligenceService({ store });
+  const box = service.ensureMailbox(user);
+  const folder = store.ensureFolder({ mailboxId: box.id, graphId: 'inbox', wellKnownName: 'inbox', displayName: 'Inbox' });
+  const add = (id, from, body) => store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id, message: mail(id, from, body, '2026-12-01T00:00:00.000Z') });
+  const project = store.createProject(box.id, { name: 'Acme HCI', projectKey: 'acme', createdBy: 'import' });
+  store.saveLearningPolicy(box.id, { policyKey: 'desk', senderEmail: 'desk@partner.test', scope: 'sender', subjectTokens: [], subjectTemplate: '',
+    overrides: { primaryProjectId: project.id, projectResolution: 'confirmed' } });
+  add('learned', 'desk@partner.test', 'Please check.');
+  add('literal', 'kim@partner.test', 'Acme HCI node question.');
+  add('model', 'lee@partner.test', 'The three nodes arrive on Monday.');
+  service.classifyStored(user, { force: true });
+  const source = store.getMessage(box.id, 'model');
+  const parsed = parsePrecisionLlmResponse(row({ project: String(project.id), projectEvidence: 'three nodes arrive', evidence: 'arrive on Monday' }), [source], service.llmContext(user, [source]));
+  service.acceptLlmObservations(user, parsed.accepted, { provider: 'p', model: 'm', promptVersion: 'v', analyzedAt: '2026-12-02T00:00:00.000Z' });
+  service.correct(user, 'model', { priority: 'high', reasonCode: 'priority' });
+  const filed = () => Object.fromEntries(['learned', 'literal', 'model', 'new'].map((id) => [id, store.getPrecisionClassification(box.id, id)?.primaryProjectId ?? null]));
+  const expected = { learned: project.id, literal: project.id, model: project.id, new: null };
+  assert.deepEqual(filed(), expected);
+
+  service.syncWorkProjects(user, [{ projectKey: 'acme', name: 'Acme HCI', status: 'archived' }]);
+  add('new', 'desk@partner.test', 'Another question.');
+  service.classifyStored(user, { force: true });
+  assert.deepEqual(filed(), expected);
+  reclassifyProjectAnalysis(store, box, projectReclassificationCount(store.db, box.id));
+  assert.deepEqual(filed(), expected);
+  const later = { provider: 'p', model: 'm', promptVersion: 'v2', analyzedAt: '2026-12-03T00:00:00.000Z' };
+  for (const id of ['learned', 'literal']) {
+    service.recordLlmFailures(user, [{ messageId: id, code: 'LLM_EVIDENCE_REJECTED' }], later);
+    assert.deepEqual(filed(), expected);
+    const asked = store.getMessage(box.id, id);
+    for (const project of ['none', 'unsure']) {
+      const answer = parsePrecisionLlmResponse(row({ project, projectEvidence: asked.body, evidence: asked.body }), [asked], service.llmContext(user, [asked]));
+      assert.equal(service.acceptLlmObservations(user, answer.accepted, later).accepted.length, 1);
+      assert.deepEqual(filed(), expected);
+    }
+  }
+  service.correct(user, 'literal', { clearProject: true, reasonCode: 'project' });
+  assert.equal(filed().literal, null);
+  reclassifyProjectAnalysis(store, box, projectReclassificationCount(store.db, box.id));
+  assert.equal(filed().literal, null);
+});
+
+test('an answer that is not valid JSON is asked again one mail at a time', async () => {
+  const mails = ['a', 'b'].map((id) => ({ ...message, id, subject: `${id} subject line` }));
+  const run = await classifyPrecisionBatch({ messages: mails, provider: 'p', model: 'm', runProvider: async (prompt, batch) => batch.length > 1 ? 'oops'
+    : JSON.stringify({ messages: [{ id: 'm1', workState: 'reference', nextActor: 'none', priority: 'low', confidence: 0.9, evidence: batch[0].subject }] }) });
+  assert.deepEqual([run.accepted.map((item) => item.messageId), run.rejected], [['a', 'b'], []]);
+});

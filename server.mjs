@@ -29,6 +29,7 @@ import {
   shouldRecordOAuthProviderFailure,
 } from './src/ai/oauth-cli-provider.js';
 import { analyzeMessages } from './src/analyzer.js';
+import { projectGuidance } from './src/domain-profiles/index.js';
 import { PersistentMailMemoryRuntime } from './src/application/persistent-mail-memory.js';
 import { createReadonlyIntegrityCheck, createSharedIntegrity, jarvisReaderStatusWithin } from './src/storage/shared-integrity.js';
 import { annotateReplyGaps, replyDraftsEnabled } from './src/application/reply-draft-pipeline.js';
@@ -1715,7 +1716,11 @@ function normalizeLegacyProviderResponse(raw) {
   });
 }
 
-async function executeAiRoute(selectedProvider, prompt, model = providerModel(selectedProvider, runtimeConfig)) {
+async function executeAiRoute(selectedProvider, prompt, model = providerModel(selectedProvider, runtimeConfig), {
+  schema = 'mail-analysis.schema.json',
+  reasoningEffort,
+  timeoutMs,
+} = {}) {
   assertExternalAiAllowed();
   if (runtimeConfig.aiOptInVersion !== AI_OPT_IN_VERSION) {
     throw new HttpError(403, 'EXTERNAL_AI_OPT_IN_REQUIRED', 'OAuth LLM data-policy acceptance is required.');
@@ -1738,7 +1743,9 @@ async function executeAiRoute(selectedProvider, prompt, model = providerModel(se
         const result = await runOAuthCliProvider(selectedProvider, prompt, {
           model,
           configuredPath: oauthCliConfiguredPath(selectedProvider),
-          schemaPath: join(appRoot, 'schemas', 'mail-analysis.schema.json'),
+          schemaPath: join(appRoot, 'schemas', schema),
+          reasoningEffort,
+          timeoutMs,
         });
         attempts.push({ provider: selectedProvider, model, attempt, status: 'succeeded', authMode: status.authMode });
         return result;
@@ -2185,7 +2192,11 @@ async function selectivelyAdjudicateMessage(messageId) {
   }
 }
 
+const LLM_MESSAGES_PER_SYNC = 20;
 let llmClassificationInFlight = null;
+// A provider that fails for every mail, such as an exhausted quota, is left alone for a while instead of being tried on each sync.
+const LLM_PAUSE_MS = 3_600_000;
+let llmPausedUntil = 0;
 
 function llmClassificationReady() {
   return allowExternalAi
@@ -2194,8 +2205,17 @@ function llmClassificationReady() {
 }
 
 function scheduleLlmForNewMail() {
-  if (!llmClassificationReady() || llmClassificationInFlight) return;
-  llmClassificationInFlight = classifyLatestWithLlm({ limit: 8, force: false })
+  if (!llmClassificationReady() || llmClassificationInFlight || Date.now() < llmPausedUntil) return;
+  llmClassificationInFlight = classifyLatestWithLlm({ limit: LLM_MESSAGES_PER_SYNC, force: false })
+    .then((result) => {
+      if (result.processed) console.log(`[llm] classified ${result.accepted}/${result.processed} rejected=${result.rejected}`);
+      const code = result.rejectedCodes?.[0]?.code;
+      if (result.processed && !result.accepted) console.error(`[llm] no mail was classified: ${code || result.interrupted || 'LLM_FAILED'}`);
+      if (result.interrupted) {
+        llmPausedUntil = Date.now() + LLM_PAUSE_MS;
+        console.error(`[llm] provider keeps failing, next attempt after ${new Date(llmPausedUntil).toISOString()}`);
+      }
+    })
     .catch((error) => {
       console.error(`[llm] background classification failed: ${error?.code || 'LLM_FAILED'}`);
     })
@@ -2241,11 +2261,16 @@ async function classifyLatestWithLlm({ limit = 8, force = false, messageIds = []
     };
   }
   const batch = await classifyPrecisionBatch({
-    messages,
+    ...memory.llmContext(mailboxUser, messages),
+    guidance: projectGuidance(runtimeConfig.domainProfile),
     provider,
     model,
     promptVersion: PRECISION_LLM_PROMPT_VERSION,
-    runProvider: (prompt) => executeAiRoute(provider, prompt, model),
+    runProvider: (prompt) => executeAiRoute(provider, prompt, model, {
+      schema: 'precision-classification.schema.json',
+      reasoningEffort: 'medium',
+      timeoutMs: 240_000,
+    }),
   });
   const accepted = memory.acceptLlmObservations(mailboxUser, batch.accepted, batch);
   const rejected = memory.recordLlmFailures(mailboxUser, batch.rejected, batch);
@@ -2260,6 +2285,7 @@ async function classifyLatestWithLlm({ limit = 8, force = false, messageIds = []
     skipped: accepted.skipped.length,
     acceptedIds: accepted.accepted.map((item) => item.messageId),
     rejectedCodes: batch.rejected.map((item) => ({ id: item.messageId, code: item.code })),
+    interrupted: batch.interrupted,
   };
 }
 
@@ -2842,6 +2868,33 @@ async function handleApi(req, res) {
       throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
     }
 
+    if (url.pathname === '/api/intelligence/projects/sync') {
+      if (req.method !== 'POST') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+      requireStateChange(req);
+      const body = await readJsonBody(req);
+      if (!Array.isArray(body.projects) || !body.projects.length || body.projects.length > 500) {
+        throw new HttpError(400, 'PROJECTS_INVALID', 'projects must contain between 1 and 500 items.');
+      }
+      const keys = new Set();
+      const projects = body.projects.map((item, index) => {
+        const projectKey = validatedText(item?.projectKey || '', `projects[${index}].projectKey`, 120);
+        const name = validatedText(item?.name || '', `projects[${index}].name`, 200);
+        if (!projectKey || name.length < 2 || keys.has(projectKey) || !['active', 'archived'].includes(item.status)) {
+          throw new HttpError(400, 'PROJECTS_INVALID', `projects[${index}] is invalid.`);
+        }
+        keys.add(projectKey);
+        return { projectKey, name, status: item.status,
+          parties: validatedText(item.parties || '', `projects[${index}].parties`, 400),
+          period: validatedText(item.period || '', `projects[${index}].period`, 40) };
+      });
+      try {
+        return json(res, 200, requireMailMemory().syncWorkProjects(currentMailboxUser(), projects));
+      } catch (error) {
+        if (error?.code === 'PROJECT_ALIAS_CONFLICT') throw new HttpError(409, error.code, error.message);
+        throw error;
+      }
+    }
+
     if (url.pathname === '/api/intelligence/classification') {
       if (req.method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
       requireSessionCookie(req);
@@ -2979,9 +3032,8 @@ async function handleApi(req, res) {
         forceInitial: body.forceInitial === true,
         replyDrafts: replyDraftsEnabled(),
       });
-      const upserted = Number(syncResult.sync?.upserted || 0);
-      const received = Number(syncResult.sync?.fetchedFromGraph || 0);
-      if (upserted > 0 || received > 0) scheduleLlmForNewMail();
+      // Every sync also works through mail the model has not read yet, newest first.
+      scheduleLlmForNewMail();
       return json(res, 200, syncResult);
     }
 

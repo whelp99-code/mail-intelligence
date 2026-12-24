@@ -11,6 +11,7 @@ import {
   operationalSummary,
 } from './operational-classification.js';
 import { hideExcludedMentions } from './parenthetical-exclusion.js';
+import { isAiProjectDecision } from './precision-llm-project.js';
 import { isWorkLinkDerivedClassification } from './work-link-projection.js';
 
 export const PRECISION_CLASSIFICATION_VERSION = 'precision-classification-v1.2.2-fix14';
@@ -2112,7 +2113,7 @@ export function reconcileStoredAiProjectDecision({ message, classification, proj
     };
   } else {
     if (['confirmed', 'corrected'].includes(classification.reviewStatus)
-      || classification.source === 'user-corrected') return classification;
+      || classification.source === 'user-corrected' || isAiProjectDecision(classification)) return classification;
     const resolved = resolveProjectWithPeers(message, projects, peers);
     // Conflicts abstain; order the retained evidence by registry ID, never by score.
     resolved.projectCandidate?.matches?.sort((left, right) => left.projectId - right.projectId);

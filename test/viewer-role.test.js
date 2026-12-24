@@ -233,6 +233,7 @@ test('viewer session is read-only and does not call Graph send', async (t) => {
     '/api/intelligence/confirm',
     '/api/intelligence/correct',
     '/api/intelligence/classify',
+    '/api/intelligence/projects/sync',
     '/api/outlook/config',
     '/api/storage/backup',
     '/api/ai/oauth/test',
