@@ -45,7 +45,7 @@ const PRECISION_PRIORITIES = new Set(['critical', 'high', 'normal', 'low']);
 const PRECISION_PROJECT_RESOLUTIONS = new Set(['confirmed', 'candidate', 'unassigned', 'review_required']);
 // The provider never saw the mail, so it is asked again as soon as the provider is back.
 const PROVIDER_OUTAGES = JSON.stringify([
-  'OAUTH_PROVIDER_NOT_INSTALLED', 'OAUTH_PROVIDER_NOT_AUTHENTICATED', 'OAUTH_RELOGIN_REQUIRED', 'AI_CIRCUIT_OPEN',
+  'OAUTH_PROVIDER_NOT_INSTALLED', 'OAUTH_PROVIDER_NOT_AUTHENTICATED', 'OAUTH_RELOGIN_REQUIRED',
 ]);
 // An exhausted quota and a mail that breaks the CLI look the same: asked again once a day, for a week.
 const UNCLEAR_FAILURES = JSON.stringify(['OAUTH_PROVIDER_EXEC_FAILED', 'OAUTH_PROVIDER_TIMEOUT']);

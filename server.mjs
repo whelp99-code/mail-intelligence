@@ -2193,6 +2193,9 @@ async function selectivelyAdjudicateMessage(messageId) {
 
 const LLM_MESSAGES_PER_SYNC = 20;
 let llmClassificationInFlight = null;
+// A provider that fails for every mail, such as an exhausted quota, is left alone for a while instead of being tried on each sync.
+const LLM_PAUSE_MS = 3_600_000;
+let llmPausedUntil = 0;
 
 function llmClassificationReady() {
   return allowExternalAi
@@ -2201,12 +2204,16 @@ function llmClassificationReady() {
 }
 
 function scheduleLlmForNewMail() {
-  if (!llmClassificationReady() || llmClassificationInFlight) return;
+  if (!llmClassificationReady() || llmClassificationInFlight || Date.now() < llmPausedUntil) return;
   llmClassificationInFlight = classifyLatestWithLlm({ limit: LLM_MESSAGES_PER_SYNC, force: false })
     .then((result) => {
       if (result.processed) console.log(`[llm] classified ${result.accepted}/${result.processed} rejected=${result.rejected}`);
       const code = result.rejectedCodes?.[0]?.code;
-      if (result.processed && !result.accepted) console.error(`[llm] no mail was classified: ${code || 'LLM_FAILED'}`);
+      if (result.processed && !result.accepted) console.error(`[llm] no mail was classified: ${code || result.interrupted || 'LLM_FAILED'}`);
+      if (result.interrupted) {
+        llmPausedUntil = Date.now() + LLM_PAUSE_MS;
+        console.error(`[llm] provider keeps failing, next attempt after ${new Date(llmPausedUntil).toISOString()}`);
+      }
     })
     .catch((error) => {
       console.error(`[llm] background classification failed: ${error?.code || 'LLM_FAILED'}`);
@@ -2276,6 +2283,7 @@ async function classifyLatestWithLlm({ limit = 8, force = false, messageIds = []
     skipped: accepted.skipped.length,
     acceptedIds: accepted.accepted.map((item) => item.messageId),
     rejectedCodes: batch.rejected.map((item) => ({ id: item.messageId, code: item.code })),
+    interrupted: batch.interrupted,
   };
 }
 

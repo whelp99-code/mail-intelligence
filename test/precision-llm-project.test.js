@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { withAiResilience } from '../src/ai/resilience.js';
 import { classifyPrecisionBatch } from '../src/application/llm-precision.js';
 import { PrecisionIntelligenceService } from '../src/application/precision-intelligence.js';
 import { normalizeGraphMessage } from '../src/domain/mail-normalizer.js';
@@ -245,4 +246,18 @@ test('one mail that breaks the provider is isolated, retried daily and dropped a
     service.recordLlmFailures('owner@example.test', [{ messageId: 'bad', code: 'OAUTH_PROVIDER_EXEC_FAILED' }], { ...meta, analyzedAt: clock });
   }
   assert.deepEqual(asked, [0, 24, 48, 72, 96, 120, 144]);
+});
+
+test('an exhausted provider stops the run and leaves unasked mail without a failure on record', async () => {
+  const mails = Array.from({ length: 20 }, (_, index) => ({ ...message, id: `mail-${index}` }));
+  let calls = 0;
+  const run = await classifyPrecisionBatch({ messages: mails, provider: 'p', model: 'm',
+    runProvider: () => withAiResilience('quota-test', async () => {
+      calls += 1;
+      throw Object.assign(new Error('usage balance exhausted'), { code: 'OAUTH_PROVIDER_EXEC_FAILED' });
+    }, { retries: 0 }) });
+  assert.equal(calls, 3);
+  assert.equal(run.interrupted, 'AI_CIRCUIT_OPEN');
+  assert.deepEqual(run.rejected.map((item) => [item.messageId, item.code]),
+    [['mail-0', 'OAUTH_PROVIDER_EXEC_FAILED'], ['mail-1', 'OAUTH_PROVIDER_EXEC_FAILED']]);
 });
