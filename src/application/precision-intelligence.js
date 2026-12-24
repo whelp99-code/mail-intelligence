@@ -179,13 +179,13 @@ export class PrecisionIntelligenceService {
         message: this.store.getMessage(mailbox.id, id),
         classification: this.store.getPrecisionClassification(mailbox.id, id),
       }));
-      const next = reconcileStoredAiProjectDecision({
+      const next = this.keepClosedFiling(mailbox.id, previous, reconcileStoredAiProjectDecision({
         message,
         classification: previous,
         projects: this.store.listProjects(mailbox.id),
         correction,
         peers,
-      });
+      }), correction);
       // Keep learned edits as well as explicit corrections on contextual replay.
       if (next === previous || (propagate && !correction && this.matchingPolicy(mailbox.id, message))) {
         return { classification: previous, changed: false };
@@ -491,7 +491,8 @@ export class PrecisionIntelligenceService {
         const merged = mergeLlmClassification(rules, observation, metadata, { projects });
         const policy = this.matchingPolicy(mailbox.id, message);
         const finalClassification = policy ? applyLearnedPolicy(merged, policy) : merged;
-        const saved = this.store.savePrecisionClassification(mailbox.id, message.id, finalClassification);
+        const saved = this.store.savePrecisionClassification(mailbox.id, message.id,
+          this.keepClosedFiling(mailbox.id, previous, finalClassification));
         this.store.saveAnalysis(mailbox.id, message.id, llmCacheKey(message, metadata), {
           ...metadata,
           source: 'ai',
@@ -543,7 +544,8 @@ export class PrecisionIntelligenceService {
         const fallback = labelLlmFailure(rules, failure);
         const policy = this.matchingPolicy(mailbox.id, message);
         const finalClassification = policy ? applyLearnedPolicy(fallback, policy) : fallback;
-        return { saved: this.store.savePrecisionClassification(mailbox.id, message.id, finalClassification), fallback };
+        return { saved: this.store.savePrecisionClassification(mailbox.id, message.id,
+          this.keepClosedFiling(mailbox.id, previous, finalClassification)), fallback };
       });
       this.store.saveAnalysis(mailbox.id, message.id, `${llmCacheKey(message, metadata)}::failed`, {
         source: fallback ? 'rules-fallback' : 'ai',

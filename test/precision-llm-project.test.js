@@ -336,7 +336,18 @@ test('closing a project unfiles nothing, and its learned rule files no new mail'
   assert.deepEqual(filed(), expected);
   reclassifyProjectAnalysis(store, box, projectReclassificationCount(store.db, box.id));
   assert.deepEqual(filed(), expected);
-  service.correct(user, 'literal', { primaryProjectId: null, projectResolution: 'unassigned', reasonCode: 'project' });
+  const later = { provider: 'p', model: 'm', promptVersion: 'v2', analyzedAt: '2026-12-03T00:00:00.000Z' };
+  for (const id of ['learned', 'literal']) {
+    service.recordLlmFailures(user, [{ messageId: id, code: 'LLM_EVIDENCE_REJECTED' }], later);
+    assert.deepEqual(filed(), expected);
+    const asked = store.getMessage(box.id, id);
+    for (const project of ['none', 'unsure']) {
+      const answer = parsePrecisionLlmResponse(row({ project, projectEvidence: asked.body, evidence: asked.body }), [asked], service.llmContext(user, [asked]));
+      assert.equal(service.acceptLlmObservations(user, answer.accepted, later).accepted.length, 1);
+      assert.deepEqual(filed(), expected);
+    }
+  }
+  service.correct(user, 'literal', { clearProject: true, reasonCode: 'project' });
   assert.equal(filed().literal, null);
   reclassifyProjectAnalysis(store, box, projectReclassificationCount(store.db, box.id));
   assert.equal(filed().literal, null);
