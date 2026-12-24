@@ -109,8 +109,10 @@ export class PrecisionIntelligenceService {
     if (!mailbox) throw new Error('Project sync requires an existing mailbox.');
     return this.store.transaction(() => {
       const existing = this.store.listProjects(mailbox.id, { includeArchived: true });
-      const find = (item) => existing.find((project) => project.projectKey === normalizeProjectKey(item.projectKey))
-        || existing.find((project) => project.normalizedName === normalizeProjectName(item.name));
+      const keys = new Set(items.map((item) => normalizeProjectKey(item.projectKey)));
+      const locate = (projects, item) => projects.find((project) => project.projectKey === normalizeProjectKey(item.projectKey))
+        || projects.find((project) => !keys.has(project.projectKey) && project.normalizedName === normalizeProjectName(item.name));
+      const find = (item) => locate(existing, item);
       const rows = items.flatMap((item) => {
         const project = find(item);
         if (!project) return [{ projectKey: item.projectKey, name: item.name, aliases: [], status: item.status, createdBy: 'import' }];
@@ -122,8 +124,7 @@ export class PrecisionIntelligenceService {
       const registered = this.store.listProjects(mailbox.id, { includeArchived: true });
       const context = {};
       for (const item of items) {
-        const project = registered.find((entry) => entry.projectKey === normalizeProjectKey(item.projectKey))
-          || registered.find((entry) => entry.normalizedName === normalizeProjectName(item.name));
+        const project = locate(registered, item);
         if (project) context[project.id] = { parties: item.parties || '', period: item.period || '' };
       }
       this.store.setMetadata(`project.context.v1.${mailbox.id}`, context);
@@ -431,7 +432,7 @@ export class PrecisionIntelligenceService {
       messages: messages.map((message) => ({
         ...message,
         attachmentNames: this.store.getAttachmentsForMessage(mailbox.id, message.id).map((item) => item.name),
-        earlierInThread: this.store.getThreadMessages(mailbox.id, message.id)
+        earlierInThread: this.store.getThreadMessages(mailbox.id, message.id, { limit: 500 })
           .filter((item) => item.id !== message.id && !item.deletedAt && item.receivedAt <= message.receivedAt)
           .slice(-4).reverse(),
         counterpartHistory: this.store.counterpartProjectHistory(mailbox.id, message),
@@ -504,7 +505,9 @@ export class PrecisionIntelligenceService {
       };
       const { saved, fallback } = this.store.transaction(() => {
         const previous = this.store.getPrecisionClassification(mailbox.id, message.id);
-        if (this.store.getPrecisionCorrection(mailbox.id, message.id) || previous?.reviewStatus === 'confirmed') {
+        // A failed repeat says nothing new, so an earlier answer about this mail stands.
+        if (this.store.getPrecisionCorrection(mailbox.id, message.id) || previous?.reviewStatus === 'confirmed'
+          || isAiProjectDecision(previous)) {
           return { saved: previous };
         }
         const rules = this.rulesClassification(mailboxUser, message);

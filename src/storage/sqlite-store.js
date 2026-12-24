@@ -43,6 +43,11 @@ const PRECISION_NEXT_ACTORS = new Set([
 ]);
 const PRECISION_PRIORITIES = new Set(['critical', 'high', 'normal', 'low']);
 const PRECISION_PROJECT_RESOLUTIONS = new Set(['confirmed', 'candidate', 'unassigned', 'review_required']);
+// The provider never judged the mail: missing CLI, expired login, exhausted quota or no answer in time.
+const PROVIDER_OUTAGES = JSON.stringify([
+  'OAUTH_PROVIDER_NOT_INSTALLED', 'OAUTH_PROVIDER_NOT_AUTHENTICATED', 'OAUTH_RELOGIN_REQUIRED',
+  'OAUTH_PROVIDER_EXEC_FAILED', 'OAUTH_PROVIDER_TIMEOUT', 'AI_CIRCUIT_OPEN',
+]);
 const PRECISION_DUE = new Set(['exact', 'date', 'relative', 'ambiguous', 'none']);
 
 function isoNow() {
@@ -1138,14 +1143,17 @@ export class SQLiteMailStore {
               AND a.prompt_version = ?
               AND a.source IN ('ai', 'rules-fallback')
               -- A provider that could not run says nothing about the mail, so it is tried again.
-              AND COALESCE(a.error_code, '') NOT LIKE 'OAUTH_PROVIDER_%'
-              AND COALESCE(a.error_code, '') != 'AI_CIRCUIT_OPEN'
+              AND COALESCE(a.error_code, '') NOT IN (SELECT value FROM json_each(?))
+              -- "A deal we do not track yet" is asked again once a project has been registered since.
+              AND (json_extract(pc.project_candidate_json, '$.choice') IS NOT 'new' OR a.updated_at >= (
+                SELECT MAX(p.created_at) FROM projects p WHERE p.mailbox_id = m.mailbox_id))
           )
-          -- "A deal we do not track yet" is asked again once a project has been registered since.
-          OR (json_extract(pc.project_candidate_json, '$.choice') = 'new' AND pc.analyzed_at < (
-            SELECT MAX(p.created_at) FROM projects p WHERE p.mailbox_id = m.mailbox_id))
         )
-      ORDER BY m.first_seen_at DESC, m.id DESC
+      -- Unread mail first, so one that keeps failing cannot hold back the rest.
+      ORDER BY EXISTS (
+        SELECT 1 FROM message_analysis failed
+        WHERE failed.message_id = m.id AND failed.prompt_version = ? AND failed.error_code IN (SELECT value FROM json_each(?))
+      ), m.first_seen_at DESC, m.id DESC
       LIMIT ?
     `).all(
       mailboxId,
@@ -1153,6 +1161,9 @@ export class SQLiteMailStore {
       provider,
       model,
       promptVersion,
+      PROVIDER_OUTAGES,
+      promptVersion,
+      PROVIDER_OUTAGES,
       boundedLimit(limit, 8, 30),
     );
     return rows.map((row) => this.getMessage(mailboxId, row.graph_id)).filter(Boolean);

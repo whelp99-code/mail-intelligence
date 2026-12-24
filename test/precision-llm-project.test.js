@@ -73,6 +73,23 @@ test('a literal project name in the mail is not overruled by the model', () => {
   assert.equal(conflict.projectCandidate.conflictsWith, 1);
 });
 
+test('a weak answer that agrees with a literal name keeps the mail filed', () => {
+  const source = { ...message, subject: 'Acme HCI node delivery' };
+  for (const extra of [{ projectConfidence: 0.6 }, { projectEvidence: 'not in the mail' }]) {
+    const result = decide(extra, source);
+    assert.deepEqual([result.primaryProjectId, result.projectResolution], [1, 'confirmed']);
+  }
+});
+
+test('the name of a finished project in the mail blocks filing under another one', () => {
+  const closed = projects.find((project) => project.status === 'archived');
+  const source = { ...message, subject: `${closed.name} node delivery` };
+  const other = decide({}, source);
+  assert.deepEqual([other.primaryProjectId, other.projectResolution, other.projectCandidate.conflictsWith], [null, 'review_required', closed.id]);
+  assert.equal(decide({ project: String(closed.id) }, source).primaryProjectId, closed.id);
+  assert.notEqual(decide({ project: 'none' }, source).projectCandidate?.source, 'ai-project');
+});
+
 test('an invalid project confidence keeps the rules decision and the work state', () => {
   const result = decide({ projectConfidence: 7 });
   assert.equal(result.workState, 'action_required');
@@ -143,6 +160,11 @@ test('AI decisions survive but never teach the model, people do, and provider ou
   assert.deepEqual(pending(), ['three']);
   service.recordLlmFailures('owner@example.test', [{ messageId: 'three', code: 'OAUTH_PROVIDER_NOT_AUTHENTICATED' }], meta);
   assert.deepEqual(pending(), ['three']);
+  store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id,
+    message: mail('zero', 'kim@partner.test', 'An older question.', '2026-11-01T00:00:00.000Z') });
+  assert.deepEqual(pending(), ['zero', 'three']);
+  service.recordLlmFailures('owner@example.test', [{ messageId: 'zero', code: 'OAUTH_PROVIDER_TOOL_USE_REJECTED' }], meta);
+  assert.deepEqual(pending(), ['three']);
   service.recordLlmFailures('owner@example.test', [{ messageId: 'three', code: 'LLM_EVIDENCE_REJECTED' }], meta);
   assert.deepEqual(pending(), []);
 
@@ -180,5 +202,12 @@ test('CRM projects are mirrored and mail about an untracked deal is asked again'
   assert.deepEqual([kept.name, kept.aliases, kept.status], ['Acme HCI', ['A-100'], 'archived']);
   const context = service.llmContext('owner@example.test', []);
   assert.match(buildPrecisionLlmPrompt([], context), /"parties":"Gamma:customer"/);
-  assert.deepEqual(store.listLlmCandidates(box.id, meta).map((item) => item.id), ['one']);
+  const pending = () => store.listLlmCandidates(box.id, meta).map((item) => item.id);
+  assert.deepEqual(pending(), ['one']);
+  const later = { ...meta, analyzedAt: '2026-12-05T01:00:00.000Z' };
+  service.recordLlmFailures('owner@example.test', [{ messageId: 'one', code: 'OAUTH_PROVIDER_TIMEOUT' }], later);
+  assert.equal(store.getPrecisionClassification(box.id, 'one').projectCandidate.choice, 'new');
+  assert.deepEqual(pending(), ['one']);
+  service.recordLlmFailures('owner@example.test', [{ messageId: 'one', code: 'LLM_EVIDENCE_REJECTED' }], later);
+  assert.deepEqual(pending(), []);
 });

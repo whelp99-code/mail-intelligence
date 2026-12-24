@@ -7,6 +7,7 @@ import {
   PRIORITIES,
   WORK_STATES,
   classificationFingerprint,
+  resolveProject,
   splitMessageHistory,
 } from './precision-classifier.js';
 import { deriveOperationalClassification } from './operational-classification.js';
@@ -180,6 +181,13 @@ function legacyStatusFor(workState, priority) {
   return 'active';
 }
 
+/** The rules only look for open projects, so names of finished ones are found here. */
+function closedProjectNames(message, projects) {
+  const closed = projects.filter((project) => project.status === 'archived').map((project) => ({ ...project, status: 'active' }));
+  const { primaryProjectId, projectCandidate } = resolveProject(message, closed);
+  return primaryProjectId ? [primaryProjectId] : (projectCandidate?.matches || []).map((item) => item.projectId);
+}
+
 export function parsePrecisionLlmResponse(raw, messages = [], { projects = [] } = {}) {
   const byRef = new Map(messages.map((message, index) => [batchRef(index), message]));
   let payload;
@@ -234,6 +242,10 @@ export function parsePrecisionLlmResponse(raw, messages = [], { projects = [] } 
       rejected.push({ messageId, code: 'LLM_EVIDENCE_REJECTED', message: 'LLM evidence was not an exact span of the source mail.' });
       continue;
     }
+    const project = parseAiProject(row, projects, (quote) => {
+      const located = locateEvidenceQuote(message, quote);
+      return located ? { ...located, field: 'project', rule: 'llm-project' } : null;
+    });
     accepted.push({
       messageId,
       workState,
@@ -241,10 +253,7 @@ export function parsePrecisionLlmResponse(raw, messages = [], { projects = [] } 
       priority,
       confidence,
       evidence,
-      project: parseAiProject(row, projects, (quote) => {
-        const located = locateEvidenceQuote(message, quote);
-        return located ? { ...located, field: 'project', rule: 'llm-project' } : null;
-      }),
+      project: project && { ...project, closedNames: closedProjectNames(message, projects) },
       rationale: clip(row.rationale, 400),
       legacyStatus: legacyStatusFor(workState, priority),
     });

@@ -43,6 +43,7 @@ export function parseAiProject(row = {}, projects = [], locate = () => null) {
 export function aiProjectResolution(rules = {}, observation = null, projects = []) {
   if (!observation) return null;
   const { kind, confidence, evidence } = observation;
+  const literal = rules.projectResolution === 'confirmed' ? rules.primaryProjectId : null;
   const candidate = { source: AI_PROJECT_SOURCE, choice: kind, confidence };
   const certain = confidence >= AI_PROJECT_CONFIRM_CONFIDENCE;
   const result = (projectResolution, primaryProjectId, projectCandidate) => ({
@@ -52,14 +53,16 @@ export function aiProjectResolution(rules = {}, observation = null, projects = [
     const project = projects.find((item) => Number(item.id) === observation.projectId);
     if (!project) return null;
     const named = { ...candidate, projectId: project.id, projectKey: project.projectKey || '', name: project.name };
-    const literal = rules.projectResolution === 'confirmed' && rules.primaryProjectId !== project.id;
+    // The mail already names this project; a weaker answer must not undo that.
+    if (literal === project.id) return null;
+    const others = literal ? [literal] : [...(rules.projectCandidate?.matches || []).map((item) => item.projectId), ...(observation.closedNames || [])];
     // The mail names one project outright and the model reads another: neither is safe to file automatically.
-    if (literal) return result('review_required', null, { ...named, conflictsWith: rules.primaryProjectId });
+    if (others.length && !others.includes(project.id)) return result('review_required', null, { ...named, conflictsWith: others[0] });
     return certain && evidence ? result('confirmed', project.id, named) : result('candidate', null, named);
   }
   // A literal project name in the current text outranks "none", "new" and "unsure".
-  if (rules.projectResolution === 'confirmed') return null;
+  if (literal) return null;
   if (kind === 'new') return result('candidate', null, { ...candidate, label: observation.name });
-  if (kind === 'none') return certain ? result('unassigned', null, candidate) : null;
+  if (kind === 'none') return certain && !observation.closedNames?.length ? result('unassigned', null, candidate) : null;
   return result('review_required', null, candidate);
 }
