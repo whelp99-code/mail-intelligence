@@ -1,0 +1,82 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "messages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "workState": {
+            "type": "string"
+          },
+          "nextActor": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": "number"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "rationale": {
+            "type": "string"
+          },
+          "project": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "decision": {
+                "type": "string",
+                "enum": [
+                  "existing",
+                  "none",
+                  "new_deal",
+                  "unknown"
+                ]
+              },
+              "id": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "confidence": {
+                "type": "number"
+              },
+              "evidence": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "decision",
+              "id",
+              "confidence",
+              "evidence"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "workState",
+          "nextActor",
+          "priority",
+          "confidence",
+          "evidence",
+          "rationale",
+          "project"
+        ]
+      }
+    }
+  },
+  "required": [
+    "messages"
+  ]
+}

@@ -1082,3 +1082,32 @@ test('G-03: corrected primary due fields retain extracted deadlines across SQLit
   for (const [field, value] of Object.entries(overrides)) assert.equal(saved[field], value);
   assert.equal(saved.evidence.due.sourceField, 'user_correction');
 });
+
+test('#135 retries provider errors and keeps AI projects through rule and work-link refresh', async t => {
+  const f = await storedAiFixture(t);
+  const { store, service, mailbox, folder } = f;
+  const project = f.register({ name: 'Meridian Migration' });
+  const subject = 'Meridian cutover checklist';
+  for (const id of ['early', 'target', 'later']) {
+    const receivedDateTime = { early: '2026-08-10', target: '2026-08-11', later: '2026-08-12' }[id] + 'T00:00:00Z';
+    const message = graphMessage({ id, subject, body: subject, conversationId: 'thread', receivedDateTime });
+    store.upsertNormalizedMessage({ mailboxId: mailbox.id, folderId: folder.id, message });
+  }
+  const message = store.getMessage(mailbox.id, 'target');
+  assert.deepEqual(store.earlierForClassification(mailbox.id, message).map(m => m.id), ['early']);
+  service.recordLlmFailures(mailbox.mailbox_key, [{ messageId: 'target', code: 'OAUTH_PROVIDER_NOT_AUTHENTICATED' }], syntheticAiMeta);
+  const pending = () => store.listLlmCandidates(mailbox.id, syntheticAiMeta).some(m => m.id === 'target');
+  assert.equal(pending(), true);
+  const raw = JSON.stringify({ messages: [{
+    id: 'target', workState: 'reference', nextActor: 'none', priority: 'low', confidence: 0.95,
+    evidence: subject, project: { decision: 'existing', id: project.id, confidence: 0.96, evidence: subject },
+  }] });
+  const { accepted } = parsePrecisionLlmResponse(raw, [message], [project]);
+  service.acceptLlmObservations(mailbox.mailbox_key, accepted, syntheticAiMeta);
+  assert.equal(pending(), false);
+  service.classifyOne(mailbox.mailbox_key, 'target', { refreshProjects: true });
+  f.reconcile('target');
+  assert.equal(f.read('target').primaryProjectId, project.id);
+  assert.ok(store.isProtectedWorkLinkProjection(f.read('target')));
+  assert.ok(validateClassificationEvidence(f.read('target'), message).ok);
+});

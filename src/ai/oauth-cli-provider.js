@@ -390,6 +390,7 @@ function grokTextFromJson(raw) {
     if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
   }
   if (Array.isArray(parsed.messages)) {
+    if (parsed.messages.every(row => typeof row?.workState === 'string')) return JSON.stringify(parsed);
     const last = [...parsed.messages].reverse().find((message) => message?.role === 'assistant');
     if (typeof last?.content === 'string' && last.content.trim()) return last.content.trim();
   }

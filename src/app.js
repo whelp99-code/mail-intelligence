@@ -1921,11 +1921,14 @@ async function loadOutlookMessages() {
     const payload = await readApiPayload(response);
     if (!response.ok) throw new Error(payload.message || 'Outlook fetch failed');
     const sync = payload.sync;
-    const syncLabel = sync
+    const warning = payload.classification?.status === 'failed'
+      ? `AI 분류 실패 (${payload.classification.code}) · 다음 동기화에서 재시도 · `
+      : '';
+    const syncLabel = warning + (sync
       ? sync.mode === 'offline-cache'
         ? `SQLite 메일 DB · 전체 ${sync.totalCached}건${sync.status === 'degraded' ? ' · Graph 동기화 실패' : ''}`
         : `${sync.mode === 'full-reset' ? '전체 재동기화' : 'Delta 동기화'} · 폴더 ${sync.completedFolders || 0}/${sync.discoveredFolders || 0} · 수집 ${sync.fetchedFromGraph || 0} · 반영 ${sync.upserted || 0} · 삭제 ${sync.deleted || 0} · 전체 ${sync.totalCached || 0}건`
-      : `${payload.messages.length}개 메일`;
+      : `${payload.messages.length}개 메일`);
     const ai = payload.result?.ai;
     const providerLabel = ai?.provider === 'openai-codex-oauth'
       ? 'OpenAI · ChatGPT OAuth'

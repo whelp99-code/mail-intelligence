@@ -12,7 +12,7 @@ export function isWorkLinkDerivedClassification(classification) {
 
 export function isProtectedWorkLinkProjection(classification) {
   if (!classification) return false;
-  if (classification.source === 'user-corrected') return true;
+  if (classification.projectCandidate?.source === 'ai' || classification.source === 'user-corrected') return true;
   if (classification.reviewStatus === 'confirmed' || classification.reviewStatus === 'corrected') return true;
   if (classification.projectResolution === 'confirmed') return true;
   if (!isWorkLinkDerivedClassification(classification) && classification.projectResolution !== 'unassigned') {

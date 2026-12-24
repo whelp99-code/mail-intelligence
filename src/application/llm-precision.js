@@ -22,6 +22,7 @@ function failure(message, error) {
 
 export async function classifyPrecisionBatch({
   messages = [],
+  projects,
   runProvider,
   provider = 'unknown',
   model = '',
@@ -36,7 +37,7 @@ export async function classifyPrecisionBatch({
   for (const batch of chunks(messages.filter((message) => message?.id), safeBatch)) {
     let execution;
     try {
-      execution = await runProvider(buildPrecisionLlmPrompt(batch, { promptVersion }), batch);
+      execution = await runProvider(buildPrecisionLlmPrompt(batch, { promptVersion, projects }), batch);
     } catch (error) {
       const analyzedAt = now();
       rejected.push(...batch.map((message) => ({ ...failure(message, error), analyzedAt })));
@@ -44,9 +45,10 @@ export async function classifyPrecisionBatch({
     }
     const raw = typeof execution === 'string' ? execution : execution?.text;
     const metadata = { provider, model: execution?.model || model, promptVersion, analyzedAt: now() };
-    const parsed = parsePrecisionLlmResponse(raw, batch);
+    const parsed = parsePrecisionLlmResponse(raw, batch, projects);
     accepted.push(...parsed.accepted.map((item) => ({ ...item, ...metadata })));
-    rejected.push(...parsed.rejected.map((item) => ({ ...item, ...metadata })));
+    const knownFailures = parsed.rejected.filter(item => item.code !== 'LLM_MESSAGE_UNKNOWN');
+    rejected.push(...knownFailures.map((item) => ({ ...item, ...metadata })));
   }
   return {
     provider,

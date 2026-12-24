@@ -1037,3 +1037,30 @@ The target architecture is considered implemented only when:
 - backup/restore and migration tests pass;
 - external mutation remains behind the approval contract;
 - release-gate evidence confirms behavior under failure and adversarial cases.
+
+### #135 · Precision project observations (REQ-PROJ-001/002/003/004, REQ-INT-011)
+
+The opt-in precision route uses `schemas/precision-llm.schema.json` and
+`precision-llm-v2` for both providers. Only active mailbox projects and up to
+three earlier messages in the same conversation supply context. The current
+message supplies both work and project evidence. An existing project requires
+a registered ID, both confidences at least 0.90, a verified quote and a name
+or alias cue in that span or prior conversation. Instruction patterns veto
+automatic assignment. This heuristic can miss novel instructions or abstain
+on legitimate mail. Other existing suggestions, new deals and unknowns stay
+candidates. A none decision stays unassigned. Corrections, confirmed reviews
+and learned overrides retain precedence.
+
+The last completed classification status is process-local and included in
+sync, sync status and analyze responses. Failure receipts remain in SQLite.
+Subsequent opted-in syncs retry failures after unprocessed mail, even without
+new arrivals. No schema migration. Rollback restores the previous prompt and
+cache namespace and leaves stored observations and revisions intact.
+
+Evaluation in `test/precision-llm.test.js` compares primary project ID
+(including null) against eight separately specified synthetic labels. Rules
+matched 7/8 and guarded fixture predictions matched 8/8 (one positive, seven
+abstentions). This checks decision logic only. Live provider accuracy and
+production readiness remain unverified. Persistence, retry and provider
+routing tests are in `test/precision-persistence.test.js` and
+`test/oauth-provider-api.test.js`.

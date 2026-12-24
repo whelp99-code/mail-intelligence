@@ -77,6 +77,7 @@ test('OAuth provider APIs expose safe status, instructions and synthetic connect
   store.close();
 
   const precisionOutput = JSON.stringify({ messages: [{
+    project: { decision: 'none', id: null, confidence: 0.95, evidence: '' },
     id: 'grok-fixture', workState: 'reference', nextActor: 'none', priority: 'low',
     confidence: 0.98, evidence: fixtureBody, rationale: 'Synthetic informational notice.',
   }] });
@@ -90,7 +91,8 @@ else {
   const outputIndex = args.indexOf('--output-last-message');
   process.stdin.resume();
   process.stdin.on('end', () => {
-    fs.writeFileSync(args[outputIndex + 1], ${JSON.stringify(analysis)});
+    const precision = args[args.indexOf('--output-schema') + 1]?.endsWith('precision-llm.schema.json');
+    fs.writeFileSync(args[outputIndex + 1], precision ? ${JSON.stringify(precisionOutput)} : ${JSON.stringify(analysis)});
     console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'done' } }));
   });
 }
@@ -100,6 +102,10 @@ import fs from 'node:fs';
 const args = process.argv.slice(2);
 if (args[0] === 'version') console.log('grok oauth-api-test');
 else if (args[0] === 'models') console.log('grok-4.6');
+else if (args.includes('grok-failed')) {
+  console.error('login required');
+  process.exit(1);
+}
 else if (args.includes('--prompt-file')
   && fs.readFileSync(args[args.indexOf('--prompt-file') + 1], 'utf8').includes('grok-fixture')) {
   console.log(JSON.stringify({ output: ${JSON.stringify(precisionOutput)} }));
@@ -238,6 +244,21 @@ else if (args.includes('--prompt-file')
   assert.equal(noConsent.status, 403);
   assert.equal(noConsent.body.code, 'EXTERNAL_AI_OPT_IN_REQUIRED');
 
+  assert.equal((await post(configPath, {
+    aiProvider: 'openai-codex-oauth', aiDataPolicyAccepted: true, persist: false,
+  })).status, 200);
+  assert.equal((await post(classifyPath, {})).body.accepted, 1);
+
+  const status = async () => (await (await fetch(`${baseUrl}/api/outlook/sync/status`, {
+    headers: { Cookie: cookie },
+  })).json()).classification;
+  await post(configPath, {
+    aiProvider: 'xai-grok-oauth', aiDataPolicyAccepted: true, xaiGrokModel: 'grok-failed', persist: false,
+  });
+  assert.equal((await post(classifyPath, {})).body.rejected, 1);
+  assert.equal((await status()).status, 'failed');
+  assert.equal((await post(classifyPath, {})).body.processed, 1);
+
   for (const model of ['grok-fixture-v1', 'grok-fixture-v2']) {
     const selected = await post(configPath, {
       aiProvider: 'xai-grok-oauth', aiDataPolicyAccepted: true, xaiGrokModel: model, persist: false,
@@ -246,6 +267,7 @@ else if (args.includes('--prompt-file')
     const run = await post(classifyPath, {});
     assert.equal(run.status, 200);
     assert.equal(run.body.accepted, 1);
+    assert.equal((await status()).status, 'ok');
     assert.equal(run.body.provider, 'xai-grok-oauth');
     assert.equal(run.body.model, model);
     assert.ok(Number.isFinite(Date.parse(run.body.analyzedAt)));

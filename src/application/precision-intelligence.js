@@ -15,6 +15,7 @@ import {
   applyPrecisionCorrection,
   classifyMessage,
   normalizePrecisionCorrection,
+  validateClassificationEvidence,
   reconcileStoredAiProjectDecision,
   refreshProjectResolution,
   precisionSummary as summarizeClassifications,
@@ -396,7 +397,7 @@ export class PrecisionIntelligenceService {
         if (!message || message.deletedAt) return { reason: 'missing-message' };
         if (this.store.getPrecisionCorrection(mailbox.id, message.id)) return { reason: 'explicit-correction' };
         const previous = this.store.getPrecisionClassification(mailbox.id, message.id);
-        if (previous?.reviewStatus === 'confirmed') return { reason: 'confirmed-classification' };
+        if (['confirmed', 'corrected'].includes(previous?.reviewStatus)) return { reason: 'confirmed-classification' };
         const metadata = {
           provider: observation.provider || meta.provider || 'unknown',
           model: observation.model || meta.model || '',
@@ -405,6 +406,10 @@ export class PrecisionIntelligenceService {
         };
         const rules = this.rulesClassification(mailboxUser, message);
         const merged = mergeLlmClassification(rules, observation, metadata);
+        if (observation.project && (!validateClassificationEvidence(merged, message).ok
+          || (merged.primaryProjectId && this.store.getProject(mailbox.id, merged.primaryProjectId)?.status !== 'active'))) {
+          return { reason: 'stale-project-observation' };
+        }
         const policy = this.matchingPolicy(mailbox.id, message);
         const finalClassification = policy ? applyLearnedPolicy(merged, policy) : merged;
         const saved = this.store.savePrecisionClassification(mailbox.id, message.id, finalClassification);
@@ -450,7 +455,7 @@ export class PrecisionIntelligenceService {
       };
       const { saved, fallback } = this.store.transaction(() => {
         const previous = this.store.getPrecisionClassification(mailbox.id, message.id);
-        if (this.store.getPrecisionCorrection(mailbox.id, message.id) || previous?.reviewStatus === 'confirmed') {
+        if (this.store.getPrecisionCorrection(mailbox.id, message.id) || ['confirmed', 'corrected'].includes(previous?.reviewStatus) || previous?.projectCandidate?.source === 'ai') {
           return { saved: previous };
         }
         const rules = this.rulesClassification(mailboxUser, message);

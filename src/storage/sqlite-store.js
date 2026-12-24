@@ -1111,6 +1111,16 @@ export class SQLiteMailStore {
     return rows.map((row) => rowToMessage(row, this.recipientsFor(row.id)));
   }
 
+  earlierForClassification(mailboxId, message) {
+    if (!message.conversationId || !message.receivedAt) return [];
+    return this.db.prepare(`
+      SELECT graph_id FROM messages WHERE mailbox_id = ? AND conversation_id = ?
+        AND received_at < ? AND deleted_at IS NULL
+      ORDER BY received_at DESC, id DESC LIMIT 3
+    `).all(mailboxId, message.conversationId, message.receivedAt)
+      .map(row => this.getMessage(mailboxId, row.graph_id));
+  }
+
   listLlmCandidates(mailboxId, {
     limit = 8,
     provider = '',
@@ -1135,10 +1145,12 @@ export class SQLiteMailStore {
               AND a.provider = ?
               AND a.model = ?
               AND a.prompt_version = ?
-              AND a.source IN ('ai', 'rules-fallback')
+              AND a.source = 'ai' AND COALESCE(a.error_code, '') = ''
           )
         )
-      ORDER BY m.first_seen_at DESC, m.id DESC
+      ORDER BY (SELECT MAX(a.updated_at) FROM message_analysis a
+        WHERE a.message_id = m.id AND a.error_code <> '') ASC,
+        m.first_seen_at DESC, m.id DESC
       LIMIT ?
     `).all(
       mailboxId,

@@ -1715,7 +1715,7 @@ function normalizeLegacyProviderResponse(raw) {
   });
 }
 
-async function executeAiRoute(selectedProvider, prompt, model = providerModel(selectedProvider, runtimeConfig)) {
+async function executeAiRoute(selectedProvider, prompt, model = providerModel(selectedProvider, runtimeConfig), schema = 'mail-analysis.schema.json') {
   assertExternalAiAllowed();
   if (runtimeConfig.aiOptInVersion !== AI_OPT_IN_VERSION) {
     throw new HttpError(403, 'EXTERNAL_AI_OPT_IN_REQUIRED', 'OAuth LLM data-policy acceptance is required.');
@@ -1738,7 +1738,7 @@ async function executeAiRoute(selectedProvider, prompt, model = providerModel(se
         const result = await runOAuthCliProvider(selectedProvider, prompt, {
           model,
           configuredPath: oauthCliConfiguredPath(selectedProvider),
-          schemaPath: join(appRoot, 'schemas', 'mail-analysis.schema.json'),
+          schemaPath: join(appRoot, 'schemas', schema),
         });
         attempts.push({ provider: selectedProvider, model, attempt, status: 'succeeded', authMode: status.authMode });
         return result;
@@ -2186,6 +2186,12 @@ async function selectivelyAdjudicateMessage(messageId) {
 }
 
 let llmClassificationInFlight = null;
+let lastClassification = { status: 'idle' };
+
+function classificationStatus() {
+  if (!llmClassificationReady()) return { status: 'disabled' };
+  return { ...lastClassification, running: Boolean(llmClassificationInFlight) };
+}
 
 function llmClassificationReady() {
   return allowExternalAi
@@ -2197,6 +2203,7 @@ function scheduleLlmForNewMail() {
   if (!llmClassificationReady() || llmClassificationInFlight) return;
   llmClassificationInFlight = classifyLatestWithLlm({ limit: 8, force: false })
     .catch((error) => {
+      lastClassification = { status: 'failed', code: 'LLM_FAILED' };
       console.error(`[llm] background classification failed: ${error?.code || 'LLM_FAILED'}`);
     })
     .finally(() => {
@@ -2241,14 +2248,23 @@ async function classifyLatestWithLlm({ limit = 8, force = false, messageIds = []
     };
   }
   const batch = await classifyPrecisionBatch({
-    messages,
+    projects: memory.store.listProjects(mailbox.id),
+    messages: messages.map(message => ({
+      ...message, earlier: memory.store.earlierForClassification(mailbox.id, message),
+    })),
     provider,
     model,
     promptVersion: PRECISION_LLM_PROMPT_VERSION,
-    runProvider: (prompt) => executeAiRoute(provider, prompt, model),
+    runProvider: (prompt) => executeAiRoute(provider, prompt, model, 'precision-llm.schema.json'),
   });
   const accepted = memory.acceptLlmObservations(mailboxUser, batch.accepted, batch);
   const rejected = memory.recordLlmFailures(mailboxUser, batch.rejected, batch);
+  lastClassification = {
+    status: batch.rejected.length ? 'failed' : 'ok',
+    rejected: rejected.length,
+    code: batch.rejected[0]?.code || '',
+    analyzedAt: batch.analyzedAt,
+  };
   return {
     provider: batch.provider,
     model: batch.model,
@@ -2961,7 +2977,10 @@ async function handleApi(req, res) {
     if (url.pathname === '/api/outlook/sync/status') {
       if (req.method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
       requireSessionCookie(req);
-      return json(res, 200, requireMailMemory().syncStatus(currentMailboxUser()));
+      return json(res, 200, {
+        ...requireMailMemory().syncStatus(currentMailboxUser()),
+        classification: classificationStatus(),
+      });
     }
 
     if (url.pathname === '/api/outlook/sync') {
@@ -2979,10 +2998,8 @@ async function handleApi(req, res) {
         forceInitial: body.forceInitial === true,
         replyDrafts: replyDraftsEnabled(),
       });
-      const upserted = Number(syncResult.sync?.upserted || 0);
-      const received = Number(syncResult.sync?.fetchedFromGraph || 0);
-      if (upserted > 0 || received > 0) scheduleLlmForNewMail();
-      return json(res, 200, syncResult);
+      scheduleLlmForNewMail();
+      return json(res, 200, { ...syncResult, classification: classificationStatus() });
     }
 
     if (url.pathname === '/api/mail/sent') {
@@ -3112,6 +3129,7 @@ async function handleApi(req, res) {
       }
       return json(res, 200, {
         ...data,
+        classification: classificationStatus(),
         analyzedAt: new Date().toISOString(),
         result,
         aiError: result.ai?.status === 'failed' ? result.ai.error : null
