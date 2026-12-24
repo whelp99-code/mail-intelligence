@@ -150,8 +150,11 @@ export class PrecisionIntelligenceService {
     const learned = this.store.getMetadata(metadataKey, {});
     const projects = this.store.listProjects(mailboxId, { includeArchived: true });
     const own = (project) => project.aliases.filter((alias) => !(learned[project.id] || []).includes(alias));
-    const taken = new Set(projects.flatMap((project) => [project.name, ...own(project)].map(normalizeProjectName)));
     const targets = entries.filter(({ project, terms }) => project?.createdBy === 'import' && Array.isArray(terms));
+    // Only the projects replaced in this sync give up their learned terms; every other project keeps its own.
+    const replaced = new Set(targets.map(({ project }) => project.id));
+    const taken = new Set(projects.flatMap((project) => [project.name, ...(replaced.has(project.id) ? own(project) : project.aliases)]
+      .map(normalizeProjectName)));
     const claims = new Map();
     for (const term of targets.flatMap(({ terms }) => [...new Set(terms.map(normalizeProjectName))])) claims.set(term, (claims.get(term) || 0) + 1);
     const rows = [];

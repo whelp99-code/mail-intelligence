@@ -384,6 +384,9 @@ test('learned contract numbers file mail without a model, never touch registered
   assert.equal(filed(), a.id);
   assert.equal(sync(['EPO2602-011'], ['A-10001', 'C260217']), 0);
   assert.equal(sync(), 0);
+  assert.equal(sync(null, ['C260217', 'EPO2602-011']), 0);
+  assert.equal(sync(['C260217', 'EPO2602-011']), 0);
+  assert.deepEqual(aliases(), [['A-10001', 'EPO2602-011'], ['C260217']]);
   sync(['EPO2602-011'], ['EPO2602-011']);
   assert.deepEqual(aliases(), [['A-10001'], []]);
   assert.equal(filed(), null);
