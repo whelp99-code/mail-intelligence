@@ -46,15 +46,18 @@ function quotedHistory(message = {}) {
   return current && end >= 0 ? body.slice(end + 40) : '';
 }
 
+/** Provider ids are 150 opaque characters a model can miscopy, so a batch is addressed by position. */
+const batchRef = (index) => `m${index + 1}`;
+
 export function buildPrecisionLlmPrompt(messages = [], {
   promptVersion = PRECISION_LLM_PROMPT_VERSION,
   projects = [],
   mailboxAddress = '',
 } = {}) {
-  const payload = messages.map((message) => {
+  const payload = messages.map((message, index) => {
     const source = llmSourceText(message);
     return {
-      id: String(message.id || ''),
+      id: batchRef(index),
       date: String(message.receivedAt || '').slice(0, 10),
       from: message.fromName ? `${message.fromName} <${message.from}>` : String(message.from || ''),
       to: [...(message.toRecipients || []), ...(message.ccRecipients || [])]
@@ -71,6 +74,7 @@ export function buildPrecisionLlmPrompt(messages = [], {
         subject: item.subject || '',
         preview: clip(item.bodyPreview || item.body, 160),
       })),
+      counterpartHistory: (message.counterpartHistory || []).slice(0, 5),
     };
   });
   return `You classify business mail for the owner of ${mailboxAddress || 'this mailbox'}. The company sells and supports IT infrastructure through partners.
@@ -84,11 +88,18 @@ PROJECT. Choose exactly one value for "project":
 - "none", when the mail is not about any customer project: newsletters, marketing, vendor or partner programme notices, general company administration, card, bank, tax or subscription notices, account and security codes, greetings, personal mail.
 - "unsure", when it is a customer matter but the evidence cannot separate two or more listed projects.
 A closed project is still the right answer for mail about that work. Do not guess: a shared customer without a matching product or period is "unsure" or "new".
+counterpartHistory lists projects already decided for other mail with the same person. It is a hint for choosing between plausible projects, never a reason on its own: the current mail or its thread must fit.
 projectEvidence is an exact contiguous substring of the supplied subject or body, 8-160 characters, that decided it. projectConfidence is the probability that this choice is right. newProjectName is "" unless project is "new".
 
 STATE of the CURRENT text. quotedHistory and earlierInThread are context only.
 Do not invent a request that is not in the supplied subject or body.
-workState: action_required | waiting | decision_required | completed | reference | review_required
+workState:
+- action_required: our side still has to do or answer something concrete.
+- waiting: the other side owes the next step after our request.
+- decision_required: a choice or approval by the mailbox owner is the explicit point.
+- completed: the current text delivers or closes what was asked and nothing is open.
+- reference: information, notice, receipt or marketing with no step for us. An automated tax-invoice, payment or delivery notice is reference.
+- review_required: the text is too incomplete to judge.
 nextActor: me | internal_team | external_party | shared | none | unknown
 priority: critical | high | normal | low
 
@@ -170,7 +181,7 @@ function legacyStatusFor(workState, priority) {
 }
 
 export function parsePrecisionLlmResponse(raw, messages = [], { projects = [] } = {}) {
-  const byId = new Map(messages.map((message) => [String(message.id || ''), message]));
+  const byRef = new Map(messages.map((message, index) => [batchRef(index), message]));
   let payload;
   try {
     payload = extractJsonObject(raw);
@@ -199,8 +210,8 @@ export function parsePrecisionLlmResponse(raw, messages = [], { projects = [] } 
   const rejected = [];
   const seen = new Set();
   for (const row of rows) {
-    const messageId = String(row?.id || '');
-    const message = byId.get(messageId);
+    const message = byRef.get(String(row?.id || ''));
+    const messageId = String(message?.id || row?.id || '');
     if (!message || seen.has(messageId)) {
       rejected.push({ messageId, code: 'LLM_MESSAGE_UNKNOWN', message: 'LLM returned an unexpected message id.' });
       continue;

@@ -11,6 +11,8 @@ export function projectCatalog(projects = []) {
     id: String(project.id),
     name: project.name,
     aliases: project.aliases || [],
+    ...(project.parties ? { parties: project.parties } : {}),
+    ...(project.period ? { period: project.period } : {}),
     status: project.status === 'archived' ? 'closed' : 'active',
   }));
 }

@@ -12,6 +12,7 @@ import {
   mergeLlmClassification,
 } from '../domain/precision-llm.js';
 import { isAiProjectDecision } from '../domain/precision-llm-project.js';
+import { normalizeProjectKey, normalizeProjectName } from '../domain/project-registration.js';
 import {
   applyPrecisionCorrection,
   classifyMessage,
@@ -97,6 +98,37 @@ export class PrecisionIntelligenceService {
       ? this.classifyStored(mailboxUser, { force: true })
       : { processed: 0, changed: 0, reviewRequired: 0 };
     return { project: created, reclassification: classification };
+  }
+
+  /**
+   * Mirror the CRM's projects. The CRM owns existence and status; names and aliases already registered here stay.
+   * Customer, partner and period are kept only as context for the model.
+   */
+  syncWorkProjects(mailboxUser, items = []) {
+    const mailbox = this.store.getMailbox(mailboxKey(mailboxUser));
+    if (!mailbox) throw new Error('Project sync requires an existing mailbox.');
+    return this.store.transaction(() => {
+      const existing = this.store.listProjects(mailbox.id, { includeArchived: true });
+      const find = (item) => existing.find((project) => project.projectKey === normalizeProjectKey(item.projectKey))
+        || existing.find((project) => project.normalizedName === normalizeProjectName(item.name));
+      const rows = items.flatMap((item) => {
+        const project = find(item);
+        if (!project) return [{ projectKey: item.projectKey, name: item.name, aliases: [], status: item.status, createdBy: 'import' }];
+        if (project.createdBy !== 'import' || project.status === item.status) return [];
+        return [{ projectKey: project.projectKey, name: project.name, aliases: project.aliases, status: item.status, createdBy: 'import' }];
+      });
+      const created = rows.filter((row) => !find(row)).length;
+      this.store.importProjects(mailbox.id, rows);
+      const registered = this.store.listProjects(mailbox.id, { includeArchived: true });
+      const context = {};
+      for (const item of items) {
+        const project = registered.find((entry) => entry.projectKey === normalizeProjectKey(item.projectKey))
+          || registered.find((entry) => entry.normalizedName === normalizeProjectName(item.name));
+        if (project) context[project.id] = { parties: item.parties || '', period: item.period || '' };
+      }
+      this.store.setMetadata(`project.context.v1.${mailbox.id}`, context);
+      return { received: items.length, created, statusChanged: rows.length - created, projects: registered.length };
+    });
   }
 
   classifyOne(mailboxUser = '', messageOrId, options = {}) {
@@ -385,6 +417,25 @@ export class PrecisionIntelligenceService {
       applied,
       skippedExplicit,
       truncated: considered > applied.length + skippedExplicit.length,
+    };
+  }
+
+  /** What the model reads besides the mail itself. */
+  llmContext(mailboxUser, messages = []) {
+    const mailbox = this.ensureMailbox(mailboxUser);
+    const context = this.store.getMetadata(`project.context.v1.${mailbox.id}`, {});
+    return {
+      projects: this.store.listProjects(mailbox.id, { includeArchived: true })
+        .map((project) => ({ ...project, ...context[project.id] })),
+      mailboxAddress: mailbox.address || mailboxUser,
+      messages: messages.map((message) => ({
+        ...message,
+        attachmentNames: this.store.getAttachmentsForMessage(mailbox.id, message.id).map((item) => item.name),
+        earlierInThread: this.store.getThreadMessages(mailbox.id, message.id)
+          .filter((item) => item.id !== message.id && !item.deletedAt && item.receivedAt <= message.receivedAt)
+          .slice(-4).reverse(),
+        counterpartHistory: this.store.counterpartProjectHistory(mailbox.id, message),
+      })),
     };
   }
 

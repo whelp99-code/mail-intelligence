@@ -159,6 +159,10 @@ export class PersistentMailMemoryRuntime {
     return this.precision.createProject(mailboxUser, project, options);
   }
 
+  syncWorkProjects(mailboxUser = '', items = []) {
+    return this.precision.syncWorkProjects(mailboxUser, items);
+  }
+
   classifyPrecision(mailboxUser = '', messageOrId, options = {}) {
     return this.precision.classifyOne(mailboxUser, messageOrId, options);
   }
@@ -178,6 +182,10 @@ export class PersistentMailMemoryRuntime {
   listLlmCandidates(mailboxUser = '', options = {}) {
     const mailbox = this.ensureMailbox(mailboxUser);
     return this.store.listLlmCandidates(mailbox.id, options);
+  }
+
+  llmContext(mailboxUser = '', messages = []) {
+    return this.precision.llmContext(mailboxUser, messages);
   }
 
   acceptLlmObservations(mailboxUser = '', observations = [], meta = {}) {

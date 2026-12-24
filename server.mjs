@@ -2227,7 +2227,6 @@ async function classifyLatestWithLlm({ limit = 8, force = false, messageIds = []
   const provider = runtimeConfig.aiProvider;
   const model = providerModel(provider, runtimeConfig);
   const mailbox = memory.ensureMailbox(mailboxUser);
-  const projects = memory.store.listProjects(mailbox.id, { includeArchived: true });
   const messages = messageIds.length
     ? [...new Set(messageIds)].map((messageId) => memory.store.getMessage(mailbox.id, messageId))
       .filter((message) => message && !message.deletedAt
@@ -2252,18 +2251,10 @@ async function classifyLatestWithLlm({ limit = 8, force = false, messageIds = []
     };
   }
   const batch = await classifyPrecisionBatch({
-    messages: messages.map((message) => ({
-      ...message,
-      attachmentNames: memory.store.getAttachmentsForMessage(mailbox.id, message.id).map((item) => item.name),
-      earlierInThread: memory.store.getThreadMessages(mailbox.id, message.id)
-        .filter((item) => item.id !== message.id && !item.deletedAt && item.receivedAt <= message.receivedAt)
-        .slice(-4).reverse(),
-    })),
+    ...memory.llmContext(mailboxUser, messages),
     provider,
     model,
     promptVersion: PRECISION_LLM_PROMPT_VERSION,
-    projects,
-    mailboxAddress: mailbox.address || mailboxUser,
     runProvider: (prompt) => executeAiRoute(provider, prompt, model, {
       schema: 'precision-classification.schema.json',
       reasoningEffort: 'low',
@@ -2862,6 +2853,33 @@ async function handleApi(req, res) {
         }
       }
       throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+    }
+
+    if (url.pathname === '/api/intelligence/projects/sync') {
+      if (req.method !== 'POST') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed.');
+      requireStateChange(req);
+      const body = await readJsonBody(req);
+      if (!Array.isArray(body.projects) || !body.projects.length || body.projects.length > 500) {
+        throw new HttpError(400, 'PROJECTS_INVALID', 'projects must contain between 1 and 500 items.');
+      }
+      const keys = new Set();
+      const projects = body.projects.map((item, index) => {
+        const projectKey = validatedText(item?.projectKey || '', `projects[${index}].projectKey`, 120);
+        const name = validatedText(item?.name || '', `projects[${index}].name`, 200);
+        if (!projectKey || name.length < 2 || keys.has(projectKey) || !['active', 'archived'].includes(item.status)) {
+          throw new HttpError(400, 'PROJECTS_INVALID', `projects[${index}] is invalid.`);
+        }
+        keys.add(projectKey);
+        return { projectKey, name, status: item.status,
+          parties: validatedText(item.parties || '', `projects[${index}].parties`, 400),
+          period: validatedText(item.period || '', `projects[${index}].period`, 40) };
+      });
+      try {
+        return json(res, 200, requireMailMemory().syncWorkProjects(currentMailboxUser(), projects));
+      } catch (error) {
+        if (error?.code === 'PROJECT_ALIAS_CONFLICT') throw new HttpError(409, error.code, error.message);
+        throw error;
+      }
     }
 
     if (url.pathname === '/api/intelligence/classification') {

@@ -1141,6 +1141,9 @@ export class SQLiteMailStore {
               AND COALESCE(a.error_code, '') NOT LIKE 'OAUTH_PROVIDER_%'
               AND COALESCE(a.error_code, '') != 'AI_CIRCUIT_OPEN'
           )
+          -- "A deal we do not track yet" is asked again once a project has been registered since.
+          OR (json_extract(pc.project_candidate_json, '$.choice') = 'new' AND pc.analyzed_at < (
+            SELECT MAX(p.created_at) FROM projects p WHERE p.mailbox_id = m.mailbox_id))
         )
       ORDER BY m.first_seen_at DESC, m.id DESC
       LIMIT ?
@@ -1318,6 +1321,29 @@ export class SQLiteMailStore {
     const message = this.getMessageRecord(mailboxId, graphId);
     if (!message) return [];
     return this.getAttachments(message.id);
+  }
+
+  /** Projects already decided for the same counterpart in other threads: people's decisions and evidence-backed AI ones. */
+  counterpartProjectHistory(mailboxId, message, { limit = 5 } = {}) {
+    const addresses = [...new Set((message.isOutgoing
+      ? (message.toRecipients || []).map((item) => item?.emailAddress?.address)
+      : [message.from]).map((value) => String(value || '').trim().toLowerCase()).filter((value) => value.includes('@')))];
+    if (!addresses.length) return [];
+    const slots = addresses.map(() => '?').join(', ');
+    return this.db.prepare(`
+      SELECT p.id AS projectId, p.name AS name, COUNT(DISTINCT COALESCE(NULLIF(m.conversation_id, ''), m.graph_id)) AS threads,
+        MAX(substr(m.received_at, 1, 10)) AS latest
+      FROM precision_classifications pc
+      JOIN messages m ON m.id = pc.message_id
+      JOIN projects p ON p.id = pc.primary_project_id
+      WHERE pc.mailbox_id = ? AND pc.project_resolution = 'confirmed' AND m.deleted_at IS NULL
+        AND m.graph_id != ? AND COALESCE(m.conversation_id, '') != ?
+        AND (lower(m.sender_email) IN (${slots}) OR EXISTS (
+          SELECT 1 FROM message_recipients r
+          WHERE r.message_id = m.id AND r.recipient_type = 'to' AND r.email_norm IN (${slots})))
+      GROUP BY p.id ORDER BY threads DESC, latest DESC, p.id LIMIT ?
+    `).all(mailboxId, message.id, message.conversationId || '-', ...addresses, ...addresses, boundedLimit(limit, 5, 10))
+      .map((row) => ({ ...row }));
   }
 
   getThreadMessages(mailboxId, graphId, { limit = 100 } = {}) {
