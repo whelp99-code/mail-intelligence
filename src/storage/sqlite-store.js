@@ -993,6 +993,16 @@ export class SQLiteMailStore {
     return workLinkSourceSnapshot(rows, rowToMessage);
   }
 
+  messageIdsContaining(mailboxId, terms) {
+    if (!terms.length) return [];
+    return this.db.prepare(`
+      SELECT m.graph_id FROM messages m
+      WHERE m.mailbox_id = ? AND m.deleted_at IS NULL AND EXISTS (
+        SELECT 1 FROM json_each(?) term WHERE instr(upper(m.subject || char(10) || m.body_text), upper(term.value)) > 0)
+      ORDER BY m.id
+    `).all(mailboxId, JSON.stringify(terms)).map((row) => row.graph_id);
+  }
+
   getMessagesNeedingPrecision(mailboxId, { limit = 250 } = {}) {
     const rows = this.db.prepare(`
       SELECT m.*, f.display_name AS folder_display_name, f.well_known_name AS folder_well_known_name
@@ -2308,6 +2318,9 @@ export class SQLiteMailStore {
         rationale = excluded.rationale,
         error_code = excluded.error_code,
         error_message = excluded.error_message,
+        -- Time lost to an outage does not count against the week in which an unclear failure is retried.
+        created_at = CASE WHEN message_analysis.error_code IN (SELECT value FROM json_each('${PROVIDER_OUTAGES}'))
+          THEN excluded.created_at ELSE message_analysis.created_at END,
         updated_at = excluded.updated_at
     `).run(
       message.id,

@@ -200,8 +200,8 @@ test('CRM projects are mirrored and mail about an untracked deal is asked again'
     { projectKey: 'a'.repeat(32), name: 'Acme HCI (CRM)', status: 'archived', parties: 'Acme:customer', period: '2026-01-01' },
     { projectKey: 'b'.repeat(32), name: 'Gamma firewall', status: 'active', parties: 'Gamma:customer', period: '' },
   ];
-  assert.deepEqual(service.syncWorkProjects('owner@example.test', items), { received: 2, created: 1, statusChanged: 1, projects: 2, termsChanged: 0 });
-  assert.deepEqual(service.syncWorkProjects('owner@example.test', items), { received: 2, created: 0, statusChanged: 0, projects: 2, termsChanged: 0 });
+  assert.deepEqual(service.syncWorkProjects('owner@example.test', items), { received: 2, created: 1, statusChanged: 1, projects: 2, termsChanged: 0, refiled: 0 });
+  assert.deepEqual(service.syncWorkProjects('owner@example.test', items), { received: 2, created: 0, statusChanged: 0, projects: 2, termsChanged: 0, refiled: 0 });
   const kept = store.getProject(box.id, known.id);
   assert.deepEqual([kept.name, kept.aliases, kept.status], ['Acme HCI', ['A-100'], 'archived']);
   const context = service.llmContext('owner@example.test', []);
@@ -248,6 +248,15 @@ test('one mail that breaks the provider is isolated, retried daily and dropped a
     service.recordLlmFailures('owner@example.test', [{ messageId: 'bad', code: 'EROFS' }], { ...meta, analyzedAt: clock });
   }
   assert.deepEqual(asked, [0, 24, 48, 72, 96, 120, 144]);
+
+  // An outage that lasted longer than the week leaves the full week for what comes after it.
+  store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id, message: mail('late', 'kim@partner.test', 'Hello again.', clock) });
+  const fail = (code, days) => { clock = new Date(Date.parse(clock) + days * 86_400_000).toISOString();
+    service.recordLlmFailures('owner@example.test', [{ messageId: 'late', code }], { ...meta, analyzedAt: clock }); };
+  fail('OAUTH_PROVIDER_NOT_AUTHENTICATED', 0);
+  fail('OAUTH_PROVIDER_EXEC_FAILED', 10);
+  clock = new Date(Date.parse(clock) + 86_400_000).toISOString();
+  assert.deepEqual(store.listLlmCandidates(box.id, meta).map((item) => item.id), ['late']);
 });
 
 test('an exhausted provider stops the run and leaves unasked mail without a failure on record', async () => {
@@ -298,7 +307,7 @@ test('filed mail stays filed when its project closes or another field is correct
 
   const crm = (name, status) => service.syncWorkProjects(user, [{ projectKey: 'c'.repeat(32), name, status }]);
   assert.equal(crm('Acme HCI', 'active').created, 0);
-  assert.deepEqual(crm('Acme HCI phase 2', 'archived'), { received: 1, created: 0, statusChanged: 1, projects: 1, termsChanged: 0 });
+  assert.deepEqual(crm('Acme HCI phase 2', 'archived'), { received: 1, created: 0, statusChanged: 1, projects: 1, termsChanged: 0, refiled: 0 });
   service.classifyStored(user, { force: true });
   assert.equal(store.getPrecisionClassification(box.id, 'person').primaryProjectId, project.id);
   service.correct(user, 'model', { primaryProjectId: project.id, reasonCode: 'project' });
@@ -376,7 +385,8 @@ test('learned contract numbers file mail without a model, never touch registered
     { projectKey: 'a'.repeat(32), name: 'Acme HCI', status: 'active', ...(first && { learnedTerms: first }) },
     { projectKey: 'b'.repeat(32), name: 'Beta VDI', status: 'active', ...(second && { learnedTerms: second }) }]).termsChanged;
   const aliases = () => [a, b].map((project) => store.getProject(box.id, project.id).aliases);
-  const filed = () => { service.classifyStored(user, { force: true }); return store.getPrecisionClassification(box.id, 'order').primaryProjectId; };
+  const filed = () => store.getPrecisionClassification(box.id, 'order').primaryProjectId;
+  service.classifyStored(user);
 
   assert.equal(filed(), null);
   assert.equal(sync(['EPO2602-011'], ['A-10001', 'C260217']), 2);
@@ -390,4 +400,19 @@ test('learned contract numbers file mail without a model, never touch registered
   sync(['EPO2602-011'], ['EPO2602-011']);
   assert.deepEqual(aliases(), [['A-10001'], []]);
   assert.equal(filed(), null);
+
+  sync(['EPO2602-011']);
+  assert.equal(filed(), a.id);
+  sync([]);
+  assert.deepEqual([aliases()[0], filed()], [['A-10001'], null]);
+  store.createProject(box.id, { name: 'Mine', projectKey: 'mine', createdBy: 'user' });
+  // A CRM row first matched by name keeps pointing at the same local project when the original row returns.
+  service.syncWorkProjects(user, [{ projectKey: 'c'.repeat(32), name: 'Acme HCI', status: 'active' }]);
+  const shared = service.syncWorkProjects(user, [
+    { projectKey: 'mine', name: 'Mine', status: 'active', learnedTerms: ['X-55555'] },
+    { projectKey: 'a'.repeat(32), name: 'Acme HCI', status: 'active', learnedTerms: ['EPO2602-011'] },
+    { projectKey: 'c'.repeat(32), name: 'Acme HCI', status: 'active', learnedTerms: ['C260217'] }]);
+  assert.equal(shared.termsChanged > 0, true);
+  assert.equal(filed(), a.id);
+  assert.deepEqual(store.listProjects(box.id).find((project) => project.name === 'Mine').aliases, []);
 });
