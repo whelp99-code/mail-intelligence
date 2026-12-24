@@ -66,6 +66,10 @@ export async function classifyPrecisionBatch({
     const raw = typeof execution === 'string' ? execution : execution?.text;
     const metadata = { provider, model: execution?.model || model, promptVersion, analyzedAt: now() };
     const parsed = parsePrecisionLlmResponse(raw, batch, { projects });
+    if (batch.length > 1 && !parsed.accepted.length && parsed.rejected.every((item) => ['LLM_JSON_INVALID', 'LLM_SCHEMA_INVALID'].includes(item.code))) {
+      queue.unshift(...chunks(batch, 1));
+      continue;
+    }
     accepted.push(...parsed.accepted.map((item) => ({ ...item, ...metadata })));
     rejected.push(...parsed.rejected.map((item) => ({ ...item, ...metadata })));
   }

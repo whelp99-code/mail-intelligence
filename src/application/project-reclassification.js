@@ -4,15 +4,23 @@ import { isAiProjectDecision } from '../domain/precision-llm-project.js';
 
 const projectFields = ['primaryProjectId', 'projectResolution', 'projectCandidate'];
 
-function evaluateProject(message, projects, previous, correction, policy) {
+function evaluateProject(message, projects, previous, correction, learned) {
+  const isOpen = (id) => projects.some((item) => item.id === id);
+  // A learned rule stops filing mail once its project closes.
+  const policy = learned?.overrides?.primaryProjectId != null && !isOpen(learned.overrides.primaryProjectId) ? null : learned;
   const resolved = resolveProject(message, projects);
   const overrides = (correction || policy)?.overrides || {};
   const project = Object.fromEntries(projectFields.map((field) => [field,
     Object.hasOwn(overrides, field) ? overrides[field] : resolved[field]]));
+  const overridesProject = projectFields.some((field) => Object.hasOwn(overrides, field));
+  // Closing a project never unfiles the mail already in it.
+  const staysClosed = previous?.primaryProjectId != null && !isOpen(previous.primaryProjectId)
+    && (!overridesProject || overrides.primaryProjectId === previous.primaryProjectId);
   // A protected projection without its correction/policy provenance cannot be safely replaced.
+  const orphan = !correction && !policy && ['user-corrected', 'hybrid'].includes(previous?.source);
   // An AI decision read the whole mail; literal name matching, or a correction of another field, must not erase it.
-  const protectedOrphan = previous && ((!correction && !policy && ['user-corrected', 'hybrid'].includes(previous.source))
-    || (isAiProjectDecision(previous) && !projectFields.some((field) => Object.hasOwn(overrides, field))));
+  const aiKept = isAiProjectDecision(previous) && !overridesProject;
+  const protectedOrphan = previous && (staysClosed || orphan || aiKept);
   if (protectedOrphan) {
     for (const field of projectFields) project[field] = previous[field];
   }

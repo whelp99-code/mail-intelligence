@@ -15,6 +15,7 @@ import { isAiProjectDecision } from '../domain/precision-llm-project.js';
 import { normalizeProjectKey, normalizeProjectName } from '../domain/project-registration.js';
 import {
   applyPrecisionCorrection,
+  classificationFingerprint,
   classifyMessage,
   normalizePrecisionCorrection,
   reconcileStoredAiProjectDecision,
@@ -234,7 +235,7 @@ export class PrecisionIntelligenceService {
         ? applyLearnedPolicy(automatic, learnedPolicy)
         : automatic;
     return {
-      classification: finalClassification,
+      classification: this.keepClosedFiling(mailbox.id, previous, finalClassification, correction),
       automatic,
       correction,
       previous,
@@ -361,6 +362,22 @@ export class PrecisionIntelligenceService {
         generalized,
       };
     });
+  }
+
+  /** Closing a project never unfiles the mail already in it; only a person or another project moves it. */
+  keepClosedFiling(mailboxId, previous, next, correction) {
+    const moved = ['primaryProjectId', 'projectResolution'].some((field) => Object.hasOwn(correction?.overrides || {}, field));
+    if (moved || next.primaryProjectId != null || previous?.primaryProjectId == null
+      || this.store.getProject(mailboxId, previous.primaryProjectId)?.status !== 'archived') return next;
+    const kept = {
+      ...next,
+      primaryProjectId: previous.primaryProjectId,
+      projectResolution: previous.projectResolution,
+      projectCandidate: previous.projectCandidate,
+      evidence: { ...next.evidence, project: previous.evidence?.project ?? null },
+      confidence: { ...next.confidence, project: previous.confidence?.project ?? 0 },
+    };
+    return { ...kept, fingerprint: classificationFingerprint(kept) };
   }
 
   matchingPolicy(mailboxId, message) {
