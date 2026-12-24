@@ -1718,6 +1718,7 @@ function normalizeLegacyProviderResponse(raw) {
 async function executeAiRoute(selectedProvider, prompt, model = providerModel(selectedProvider, runtimeConfig), {
   schema = 'mail-analysis.schema.json',
   reasoningEffort,
+  timeoutMs,
 } = {}) {
   assertExternalAiAllowed();
   if (runtimeConfig.aiOptInVersion !== AI_OPT_IN_VERSION) {
@@ -1743,6 +1744,7 @@ async function executeAiRoute(selectedProvider, prompt, model = providerModel(se
           configuredPath: oauthCliConfiguredPath(selectedProvider),
           schemaPath: join(appRoot, 'schemas', schema),
           reasoningEffort,
+          timeoutMs,
         });
         attempts.push({ provider: selectedProvider, model, attempt, status: 'succeeded', authMode: status.authMode });
         return result;
@@ -2257,7 +2259,8 @@ async function classifyLatestWithLlm({ limit = 8, force = false, messageIds = []
     promptVersion: PRECISION_LLM_PROMPT_VERSION,
     runProvider: (prompt) => executeAiRoute(provider, prompt, model, {
       schema: 'precision-classification.schema.json',
-      reasoningEffort: 'low',
+      reasoningEffort: 'medium',
+      timeoutMs: 240_000,
     }),
   });
   const accepted = memory.acceptLlmObservations(mailboxUser, batch.accepted, batch);
