@@ -191,6 +191,7 @@ test('CRM projects are mirrored and mail about an untracked deal is asked again'
   const parsed = parsePrecisionLlmResponse(JSON.stringify({ messages: [{ id: 'm1', project: 'new', newProjectName: 'Gamma firewall',
     projectConfidence: 0.95, projectEvidence: 'two Gamma firewalls', workState: 'action_required', nextActor: 'me',
     priority: 'normal', confidence: 0.9, evidence: 'Please quote two', rationale: '' }] }), [message], service.llmContext('owner@example.test', [message]));
+  service.recordLlmFailures('owner@example.test', [{ messageId: 'one', code: 'LLM_EVIDENCE_REJECTED' }], meta);
   service.acceptLlmObservations('owner@example.test', parsed.accepted, meta);
   assert.deepEqual(store.listLlmCandidates(box.id, meta), []);
   const known = store.createProject(box.id, { name: 'Acme HCI', projectKey: 'a'.repeat(32), aliases: ['A-100'], createdBy: 'import' });
@@ -373,6 +374,7 @@ test('#138 learned numbers are reversible and cannot override registered or ambi
     { name: 'Beta-2', projectKey: 'beta', status: 'active', learnedAliases: ['A-100', 'SHARED-3'] },
   ]);
   sync(['PO-45678', 'beta-2', 'shared-3']);
+  assert.match(buildPrecisionLlmPrompt([], service.llmContext(user)), /po-45678/);
   const aliases = () => store.listProjects(box.id, { includeLearned: true }).map((p) => p.aliases);
   assert.deepEqual(aliases(), [['A-100', 'po-45678'], []]);
   const source = mail('order', user, 'Order attached', '2026-12-01T00:00:00.000Z');

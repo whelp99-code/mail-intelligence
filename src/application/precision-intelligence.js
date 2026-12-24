@@ -455,7 +455,7 @@ export class PrecisionIntelligenceService {
     const mailbox = this.ensureMailbox(mailboxUser);
     const context = this.store.getMetadata(`project.context.v1.${mailbox.id}`, {});
     return {
-      projects: this.store.listProjects(mailbox.id, { includeArchived: true })
+      projects: this.store.listProjects(mailbox.id, { includeArchived: true, includeLearned: true })
         .map((project) => ({ ...project, ...context[project.id] })),
       mailboxAddress: mailbox.address || mailboxUser,
       messages: messages.map((message) => ({

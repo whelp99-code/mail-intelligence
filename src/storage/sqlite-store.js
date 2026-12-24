@@ -1153,7 +1153,7 @@ export class SQLiteMailStore {
                 AND a.error_code NOT IN (SELECT value FROM json_each(?))
                 AND a.updated_at <= ? AND a.created_at > ?)
               -- "A deal we do not track yet" is asked again once a project has been registered since.
-              AND (COALESCE(a.error_code, '') <> '' OR json_extract(pc.project_candidate_json, '$.choice') IS NOT 'new' OR a.updated_at >= (
+              AND (json_extract(pc.project_candidate_json, '$.choice') IS NOT 'new' OR a.updated_at >= (
                 SELECT COALESCE(MAX(p.created_at), '') FROM projects p WHERE p.mailbox_id = m.mailbox_id))
           )
         )
