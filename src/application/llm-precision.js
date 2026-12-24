@@ -34,6 +34,7 @@ export async function classifyPrecisionBatch({
   batchSize = 5,
   projects = [],
   mailboxAddress = '',
+  guidance,
   now = () => new Date().toISOString(),
 } = {}) {
   if (typeof runProvider !== 'function') throw new Error('runProvider is required.');
@@ -46,7 +47,7 @@ export async function classifyPrecisionBatch({
     const batch = queue.shift();
     let execution;
     try {
-      execution = await runProvider(buildPrecisionLlmPrompt(batch, { promptVersion, projects, mailboxAddress }), batch);
+      execution = await runProvider(buildPrecisionLlmPrompt(batch, { promptVersion, projects, mailboxAddress, guidance }), batch);
     } catch (error) {
       if (error?.code === 'AI_CIRCUIT_OPEN') {
         // Nobody was asked about the remaining mail, so nothing is recorded against it.

@@ -29,6 +29,7 @@ import {
   shouldRecordOAuthProviderFailure,
 } from './src/ai/oauth-cli-provider.js';
 import { analyzeMessages } from './src/analyzer.js';
+import { projectGuidance } from './src/domain-profiles/index.js';
 import { PersistentMailMemoryRuntime } from './src/application/persistent-mail-memory.js';
 import { createReadonlyIntegrityCheck, createSharedIntegrity, jarvisReaderStatusWithin } from './src/storage/shared-integrity.js';
 import { annotateReplyGaps, replyDraftsEnabled } from './src/application/reply-draft-pipeline.js';
@@ -2261,6 +2262,7 @@ async function classifyLatestWithLlm({ limit = 8, force = false, messageIds = []
   }
   const batch = await classifyPrecisionBatch({
     ...memory.llmContext(mailboxUser, messages),
+    guidance: projectGuidance(runtimeConfig.domainProfile),
     provider,
     model,
     promptVersion: PRECISION_LLM_PROMPT_VERSION,

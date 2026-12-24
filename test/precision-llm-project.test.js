@@ -7,6 +7,8 @@ import { join, resolve } from 'node:path';
 import { withAiResilience } from '../src/ai/resilience.js';
 import { classifyPrecisionBatch } from '../src/application/llm-precision.js';
 import { PrecisionIntelligenceService } from '../src/application/precision-intelligence.js';
+import { projectReclassificationCount, reclassifyProjectAnalysis } from '../src/application/project-reclassification.js';
+import { projectGuidance } from '../src/domain-profiles/index.js';
 import { normalizeGraphMessage } from '../src/domain/mail-normalizer.js';
 import { buildPrecisionLlmPrompt, mergeLlmClassification, parsePrecisionLlmResponse } from '../src/domain/precision-llm.js';
 import { aiProjectResolution } from '../src/domain/precision-llm-project.js';
@@ -260,4 +262,46 @@ test('an exhausted provider stops the run and leaves unasked mail without a fail
   assert.equal(run.interrupted, 'AI_CIRCUIT_OPEN');
   assert.deepEqual(run.rejected.map((item) => [item.messageId, item.code]),
     [['mail-0', 'OAUTH_PROVIDER_EXEC_FAILED'], ['mail-1', 'OAUTH_PROVIDER_EXEC_FAILED']]);
+});
+
+test('"none" needs a quote, and quoted history reaches the model for CRLF and short replies', () => {
+  assert.notEqual(decide({ project: 'none', projectEvidence: 'not in the mail' }).projectCandidate?.source, 'ai-project');
+  const body = 'Yes.\r\nThanks.\r\n\r\n-----Original Message-----\r\nFrom: Kim\r\nThe rack is ready.';
+  assert.match(buildPrecisionLlmPrompt([{ ...message, body }], { projects }), /"quotedHistory":"-----Original Message----- From: Kim The rack is ready\."/);
+});
+
+test('industry wording comes only from the selected domain profile', () => {
+  assert.doesNotMatch(buildPrecisionLlmPrompt([message], { projects, guidance: projectGuidance('generic') }), /partner programme|IT infrastructure/);
+  assert.match(buildPrecisionLlmPrompt([message], { projects, guidance: projectGuidance('sangfor') }), /IT infrastructure/);
+});
+
+test('filed mail stays filed when its project closes or another field is corrected, and a renamed CRM project stays one project', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'closing-'));
+  const store = new SQLiteMailStore({ databasePath: join(directory, 'mail.sqlite'), migrationsDir: resolve('migrations') });
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
+  const user = 'owner@example.test';
+  const service = new PrecisionIntelligenceService({ store });
+  const box = service.ensureMailbox(user);
+  const folder = store.ensureFolder({ mailboxId: box.id, graphId: 'inbox', wellKnownName: 'inbox', displayName: 'Inbox' });
+  for (const id of ['person', 'model', 'later']) store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id,
+    message: mail(id, `${id}@partner.test`, 'The three nodes arrive on Monday.', '2026-12-01T00:00:00.000Z') });
+  const project = store.createProject(box.id, { name: 'Acme HCI', projectKey: 'legacy', createdBy: 'import' });
+  service.classifyStored(user, { force: true });
+  service.correct(user, 'person', { primaryProjectId: project.id, reasonCode: 'project' });
+  const source = store.getMessage(box.id, 'model');
+  const parsed = parsePrecisionLlmResponse(row({ projectEvidence: 'three nodes arrive', evidence: 'arrive on Monday' }), [source], service.llmContext(user, [source]));
+  service.acceptLlmObservations(user, parsed.accepted, { provider: 'p', model: 'm', promptVersion: 'v', analyzedAt: '2026-12-02T00:00:00.000Z' });
+  service.correct(user, 'model', { priority: 'high', reasonCode: 'priority' });
+  assert.equal(store.getPrecisionClassification(box.id, 'model').primaryProjectId, project.id);
+  reclassifyProjectAnalysis(store, box, projectReclassificationCount(store.db, box.id));
+  assert.equal(store.getPrecisionClassification(box.id, 'model').primaryProjectId, project.id);
+
+  const crm = (name, status) => service.syncWorkProjects(user, [{ projectKey: 'c'.repeat(32), name, status }]);
+  assert.equal(crm('Acme HCI', 'active').created, 0);
+  assert.deepEqual(crm('Acme HCI phase 2', 'archived'), { received: 1, created: 0, statusChanged: 1, projects: 1 });
+  service.classifyStored(user, { force: true });
+  assert.equal(store.getPrecisionClassification(box.id, 'person').primaryProjectId, project.id);
+  service.correct(user, 'model', { primaryProjectId: project.id, reasonCode: 'project' });
+  assert.equal(store.getPrecisionClassification(box.id, 'model').primaryProjectId, project.id);
+  assert.throws(() => service.correct(user, 'later', { primaryProjectId: project.id, reasonCode: 'project' }), /active project/);
 });

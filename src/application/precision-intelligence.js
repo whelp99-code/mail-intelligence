@@ -110,7 +110,11 @@ export class PrecisionIntelligenceService {
     return this.store.transaction(() => {
       const existing = this.store.listProjects(mailbox.id, { includeArchived: true });
       const keys = new Set(items.map((item) => normalizeProjectKey(item.projectKey)));
-      const locate = (projects, item) => projects.find((project) => project.projectKey === normalizeProjectKey(item.projectKey))
+      // Which local project a CRM project was first matched to, so a later rename there does not create a second one.
+      const bindingKey = `project.crm.v1.${mailbox.id}`;
+      const bindings = this.store.getMetadata(bindingKey, {});
+      const locate = (projects, item) => projects.find((project) => project.id === bindings[normalizeProjectKey(item.projectKey)])
+        || projects.find((project) => project.projectKey === normalizeProjectKey(item.projectKey))
         || projects.find((project) => !keys.has(project.projectKey) && project.normalizedName === normalizeProjectName(item.name));
       const find = (item) => locate(existing, item);
       const rows = items.flatMap((item) => {
@@ -125,8 +129,11 @@ export class PrecisionIntelligenceService {
       const context = {};
       for (const item of items) {
         const project = locate(registered, item);
-        if (project) context[project.id] = { parties: item.parties || '', period: item.period || '' };
+        if (!project) continue;
+        context[project.id] = { parties: item.parties || '', period: item.period || '' };
+        bindings[normalizeProjectKey(item.projectKey)] = project.id;
       }
+      this.store.setMetadata(bindingKey, bindings);
       this.store.setMetadata(`project.context.v1.${mailbox.id}`, context);
       return { received: items.length, created, statusChanged: rows.length - created, projects: registered.length };
     });
@@ -315,7 +322,9 @@ export class PrecisionIntelligenceService {
     const correction = normalizePrecisionCorrection(input);
     if (correction.overrides.primaryProjectId != null) {
       const project = this.store.getProject(mailbox.id, correction.overrides.primaryProjectId);
-      if (!project || project.status !== 'active') {
+      // A person may confirm the closed project the mail is already filed under, but not move new mail into one.
+      const filed = this.store.getPrecisionClassification(mailbox.id, messageId)?.primaryProjectId;
+      if (!project || (project.status !== 'active' && project.id !== filed)) {
         throw new Error('Precision correction project must reference an active project in the same mailbox.');
       }
       correction.overrides.projectResolution = 'confirmed';
@@ -355,7 +364,10 @@ export class PrecisionIntelligenceService {
   }
 
   matchingPolicy(mailboxId, message) {
-    return bestLearningPolicy(message, this.store.listLearningPolicies(mailboxId));
+    const policy = bestLearningPolicy(message, this.store.listLearningPolicies(mailboxId));
+    const projectId = policy?.overrides?.primaryProjectId;
+    // A rule stops filing new mail once its project is closed.
+    return projectId != null && this.store.getProject(mailboxId, projectId)?.status !== 'active' ? null : policy;
   }
 
   recordCorrectionFeedback(mailboxId, message, correction) {

@@ -1692,8 +1692,12 @@ export class SQLiteMailStore {
     if (!PRECISION_DUE.has(classification.duePrecision || 'none')) throw new Error('Invalid due precision.');
     if (classification.primaryProjectId != null) {
       const project = this.getProject(mailboxId, classification.primaryProjectId);
-      // Mail about finished work belongs to its closed project; only an AI decision may say so automatically.
-      const closedWork = project?.status === 'archived' && isAiProjectDecision(classification);
+      // Mail about finished work belongs to its closed project: an AI decision may say so, and a project that
+      // closes later keeps the mail a person already filed there.
+      const closedWork = project?.status === 'archived' && (isAiProjectDecision(classification) || Boolean(this.db.prepare(`
+        SELECT 1 FROM precision_classifications WHERE message_id = ? AND primary_project_id = ?
+        UNION ALL SELECT 1 FROM precision_corrections WHERE message_id = ? AND json_extract(overrides_json, '$.primaryProjectId') = ?
+      `).get(message.id, project.id, message.id, project.id)));
       if (!project || (project.status !== 'active' && !closedWork)) {
         throw new Error('Primary project must reference an active project in the same mailbox.');
       }

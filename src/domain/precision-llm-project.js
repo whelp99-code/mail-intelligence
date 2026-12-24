@@ -63,6 +63,6 @@ export function aiProjectResolution(rules = {}, observation = null, projects = [
   // A literal project name in the current text outranks "none", "new" and "unsure".
   if (literal) return null;
   if (kind === 'new') return result('candidate', null, { ...candidate, label: observation.name });
-  if (kind === 'none') return certain && !observation.closedNames?.length ? result('unassigned', null, candidate) : null;
+  if (kind === 'none') return certain && evidence && !observation.closedNames?.length ? result('unassigned', null, candidate) : null;
   return result('review_required', null, candidate);
 }

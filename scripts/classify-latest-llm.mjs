@@ -20,7 +20,8 @@ function request(url, { method = 'GET', headers = {}, body = '' } = {}) {
         text: Buffer.concat(chunks).toString('utf8'),
       }));
     });
-    req.setTimeout(180_000, () => req.destroy(new Error('classification request timed out')));
+    // The server asks in batches of 5 and allows each one 240 seconds.
+    req.setTimeout(1_800_000, () => req.destroy(new Error('classification request timed out')));
     req.on('error', reject);
     if (body) req.write(body);
     req.end();

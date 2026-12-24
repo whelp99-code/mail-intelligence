@@ -10,9 +10,9 @@ function evaluateProject(message, projects, previous, correction, policy) {
   const project = Object.fromEntries(projectFields.map((field) => [field,
     Object.hasOwn(overrides, field) ? overrides[field] : resolved[field]]));
   // A protected projection without its correction/policy provenance cannot be safely replaced.
-  // An AI decision read the whole mail; literal name matching must not erase it.
-  const protectedOrphan = previous && !correction && !policy
-    && (['user-corrected', 'hybrid'].includes(previous.source) || isAiProjectDecision(previous));
+  // An AI decision read the whole mail; literal name matching, or a correction of another field, must not erase it.
+  const protectedOrphan = previous && ((!correction && !policy && ['user-corrected', 'hybrid'].includes(previous.source))
+    || (isAiProjectDecision(previous) && !projectFields.some((field) => Object.hasOwn(overrides, field))));
   if (protectedOrphan) {
     for (const field of projectFields) project[field] = previous[field];
   }

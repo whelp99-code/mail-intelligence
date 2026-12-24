@@ -1,3 +1,13 @@
+/** What a project is for a company that sells and supports IT infrastructure through partners. */
+export const sangforProjectGuidance = {
+  business: ' The company sells and supports IT infrastructure through partners.',
+  listed: 'when this mail is about that specific deal, delivery or billing. Use customer, end customer, partner, product, quantity, order number, period and thread context together. Several projects can share a customer: pick by product, team, site or order, not by customer name alone.',
+  unlisted: 'when the mail is about a specific customer deal or support work that is not listed. Put a short name such as "customer product" in newProjectName, in the language of the mail.',
+  unrelated: 'when the mail is not about any customer project: newsletters, marketing, vendor or partner programme notices, general company administration, card, bank, tax or subscription notices, account and security codes, greetings, personal mail.',
+  undecided: 'when it is a customer matter but the evidence cannot separate two or more listed projects.',
+  doubt: 'Do not guess: a shared customer without a matching product or period is "unsure" or "new".',
+};
+
 const SANGFOR_TOPIC_PATTERN = /sangfor|상포|\bndr\b|\bsta\b|\bepp\b|\biag\b|\bhci\b|\bvdi\b|cybershield|secure access|매뉴얼|메뉴얼/i;
 
 function replySubject(subject = '') {
