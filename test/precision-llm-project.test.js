@@ -182,7 +182,6 @@ test('CRM projects are mirrored and mail about an untracked deal is asked again'
   const folder = store.ensureFolder({ mailboxId: box.id, graphId: 'inbox', wellKnownName: 'inbox', displayName: 'Inbox' });
   store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id,
     message: mail('one', 'kim@partner.test', 'Please quote two Gamma firewalls.', '2026-12-01T00:00:00.000Z') });
-  const known = store.createProject(box.id, { name: 'Acme HCI', projectKey: 'a'.repeat(32), aliases: ['A-100'], createdBy: 'import' });
   const meta = { provider: 'openai-codex-oauth', model: 'test', promptVersion: 'test-v1', analyzedAt: '2026-12-04T01:00:00.000Z' };
   const message = store.getMessage(box.id, 'one');
   const parsed = parsePrecisionLlmResponse(JSON.stringify({ messages: [{ id: 'm1', project: 'new', newProjectName: 'Gamma firewall',
@@ -190,6 +189,7 @@ test('CRM projects are mirrored and mail about an untracked deal is asked again'
     priority: 'normal', confidence: 0.9, evidence: 'Please quote two', rationale: '' }] }), [message], service.llmContext('owner@example.test', [message]));
   service.acceptLlmObservations('owner@example.test', parsed.accepted, meta);
   assert.deepEqual(store.listLlmCandidates(box.id, meta), []);
+  const known = store.createProject(box.id, { name: 'Acme HCI', projectKey: 'a'.repeat(32), aliases: ['A-100'], createdBy: 'import' });
 
   clock = '2026-12-05T00:00:00.000Z';
   const items = [

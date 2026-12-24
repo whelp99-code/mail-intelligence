@@ -1146,7 +1146,7 @@ export class SQLiteMailStore {
               AND COALESCE(a.error_code, '') NOT IN (SELECT value FROM json_each(?))
               -- "A deal we do not track yet" is asked again once a project has been registered since.
               AND (json_extract(pc.project_candidate_json, '$.choice') IS NOT 'new' OR a.updated_at >= (
-                SELECT MAX(p.created_at) FROM projects p WHERE p.mailbox_id = m.mailbox_id))
+                SELECT COALESCE(MAX(p.created_at), '') FROM projects p WHERE p.mailbox_id = m.mailbox_id))
           )
         )
       -- Unread mail first, so one that keeps failing cannot hold back the rest.
