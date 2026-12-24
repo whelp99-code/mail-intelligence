@@ -77,7 +77,7 @@ test('OAuth provider APIs expose safe status, instructions and synthetic connect
   store.close();
 
   const precisionOutput = JSON.stringify({ messages: [{
-    id: 'grok-fixture', workState: 'reference', nextActor: 'none', priority: 'low',
+    id: 'm1', workState: 'reference', nextActor: 'none', priority: 'low',
     confidence: 0.98, evidence: fixtureBody, rationale: 'Synthetic informational notice.',
   }] });
   const analysis = validSyntheticAnalysis();
@@ -101,7 +101,7 @@ const args = process.argv.slice(2);
 if (args[0] === 'version') console.log('grok oauth-api-test');
 else if (args[0] === 'models') console.log('grok-4.6');
 else if (args.includes('--prompt-file')
-  && fs.readFileSync(args[args.indexOf('--prompt-file') + 1], 'utf8').includes('grok-fixture')) {
+  && fs.readFileSync(args[args.indexOf('--prompt-file') + 1], 'utf8').includes('Synthetic notice')) {
   console.log(JSON.stringify({ output: ${JSON.stringify(precisionOutput)} }));
 } else {
   console.error('API error (status 402 Payment Required): usage balance exhausted');

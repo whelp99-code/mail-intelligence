@@ -20,7 +20,7 @@ import {
 import { deriveOperationalClassification } from '../domain/operational-classification.js';
 import { planNotionProjectSync } from '../domain/project-registry-diagnostic.js';
 import { PROJECT_REVIEW_REASONS } from '../domain/precision-classifier.js';
-import { isAiProjectDecision } from '../domain/precision-llm-project.js';
+import { AI_PROJECT_SOURCE, isAiProjectDecision } from '../domain/precision-llm-project.js';
 import { normalizeIntelligentSearchToken, tokenizeIntelligentSearchText } from '../domain/intelligent-search.js';
 import { planProjectRegistration, planProjectBatch, normalizeProjectKey, normalizeProjectName } from '../domain/project-registration.js';
 import {
@@ -1323,7 +1323,7 @@ export class SQLiteMailStore {
     return this.getAttachments(message.id);
   }
 
-  /** Projects already decided for the same counterpart in other threads: people's decisions and evidence-backed AI ones. */
+  /** Projects decided for the same counterpart in other threads by a person or a rule. The model never learns from its own answers. */
   counterpartProjectHistory(mailboxId, message, { limit = 5 } = {}) {
     const addresses = [...new Set((message.isOutgoing
       ? (message.toRecipients || []).map((item) => item?.emailAddress?.address)
@@ -1337,12 +1337,13 @@ export class SQLiteMailStore {
       JOIN messages m ON m.id = pc.message_id
       JOIN projects p ON p.id = pc.primary_project_id
       WHERE pc.mailbox_id = ? AND pc.project_resolution = 'confirmed' AND m.deleted_at IS NULL
+        AND COALESCE(json_extract(pc.project_candidate_json, '$.source'), '') != ?
         AND m.graph_id != ? AND COALESCE(m.conversation_id, '') != ?
         AND (lower(m.sender_email) IN (${slots}) OR EXISTS (
           SELECT 1 FROM message_recipients r
           WHERE r.message_id = m.id AND r.recipient_type = 'to' AND r.email_norm IN (${slots})))
       GROUP BY p.id ORDER BY threads DESC, latest DESC, p.id LIMIT ?
-    `).all(mailboxId, message.id, message.conversationId || '-', ...addresses, ...addresses, boundedLimit(limit, 5, 10))
+    `).all(mailboxId, AI_PROJECT_SOURCE, message.id, message.conversationId || '-', ...addresses, ...addresses, boundedLimit(limit, 5, 10))
       .map((row) => ({ ...row }));
   }
 

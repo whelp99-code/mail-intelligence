@@ -102,7 +102,7 @@ const mail = (id, from, body, receivedDateTime) => normalizeGraphMessage({
   bodyPreview: body, body: { contentType: 'text', content: body }, parentFolderId: 'inbox',
 });
 
-test('stored decisions survive, teach later mail and leave provider outages to be retried', async (t) => {
+test('AI decisions survive but never teach the model, people do, and provider outages are retried', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'ai-project-'));
   const store = new SQLiteMailStore({ databasePath: join(directory, 'mail.sqlite'), migrationsDir: resolve('migrations') });
   t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
@@ -129,10 +129,12 @@ test('stored decisions survive, teach later mail and leave provider outages to b
   assert.equal(accept('one', open.id, 'three nodes arrive').primaryProjectId, open.id);
   assert.equal(accept('two', closed.id, 'final VDI invoice').primaryProjectId, closed.id);
 
-  const [context] = service.llmContext('owner@example.test', [store.getMessage(box.id, 'three')]).messages;
-  assert.deepEqual(context.counterpartHistory.map((item) => item.name).sort(), ['Acme HCI', 'Beta VDI']);
-  const [own] = service.llmContext('owner@example.test', [store.getMessage(box.id, 'one')]).messages;
-  assert.deepEqual(own.counterpartHistory.map((item) => item.name), ['Beta VDI']);
+  const history = (id) => service.llmContext('owner@example.test', [store.getMessage(box.id, id)]).messages[0]
+    .counterpartHistory.map((item) => item.name);
+  assert.deepEqual(history('three'), []);
+  service.correct('owner@example.test', 'two', { primaryProjectId: open.id, projectResolution: 'confirmed', reasonCode: 'project' });
+  assert.deepEqual(history('three'), ['Acme HCI']);
+  assert.deepEqual(history('two'), []);
 
   service.classifyStored('owner@example.test', { force: true });
   assert.equal(store.getPrecisionClassification(box.id, 'one').primaryProjectId, open.id);
