@@ -1,5 +1,6 @@
 import { resolveProject, projectResolutionMetadata, applyPrecisionCorrection } from '../domain/precision-classifier.js';
 import { bestLearningPolicy } from '../domain/correction-generalization.js';
+import { isAiProjectDecision } from '../domain/precision-llm-project.js';
 
 const projectFields = ['primaryProjectId', 'projectResolution', 'projectCandidate'];
 
@@ -9,7 +10,9 @@ function evaluateProject(message, projects, previous, correction, policy) {
   const project = Object.fromEntries(projectFields.map((field) => [field,
     Object.hasOwn(overrides, field) ? overrides[field] : resolved[field]]));
   // A protected projection without its correction/policy provenance cannot be safely replaced.
-  const protectedOrphan = previous && ['user-corrected', 'hybrid'].includes(previous.source) && !correction && !policy;
+  // An AI decision read the whole mail; literal name matching must not erase it.
+  const protectedOrphan = previous && !correction && !policy
+    && (['user-corrected', 'hybrid'].includes(previous.source) || isAiProjectDecision(previous));
   if (protectedOrphan) {
     for (const field of projectFields) project[field] = previous[field];
   }

@@ -11,6 +11,7 @@ import {
   labelLlmFailure,
   mergeLlmClassification,
 } from '../domain/precision-llm.js';
+import { isAiProjectDecision } from '../domain/precision-llm-project.js';
 import {
   applyPrecisionCorrection,
   classifyMessage,
@@ -177,9 +178,10 @@ export class PrecisionIntelligenceService {
         promptVersion: options.promptVersion,
       });
     if (priorObservation) {
-      automatic = mergeLlmClassification(automatic, priorObservation, previous);
+      automatic = mergeLlmClassification(automatic, priorObservation, previous,
+        { projects: this.store.listProjects(mailbox.id, { includeArchived: true }) });
     }
-    if (keepAi && options.refreshProjects === true) {
+    if (keepAi && options.refreshProjects === true && !isAiProjectDecision(previous)) {
       const rules = classifyMessage(message, { projects, mailboxAddress: mailbox.address || mailbox.mailbox_key,
         mailboxAddresses, now: options.now || this.now() });
       automatic = refreshProjectResolution(previous, rules);
@@ -390,6 +392,7 @@ export class PrecisionIntelligenceService {
     const accepted = [];
     const skipped = [];
     const mailbox = this.ensureMailbox(mailboxUser);
+    const projects = this.store.listProjects(mailbox.id, { includeArchived: true });
     for (const observation of observations) {
       const result = this.store.transaction(() => {
         const message = this.store.getMessage(mailbox.id, observation.messageId);
@@ -404,7 +407,7 @@ export class PrecisionIntelligenceService {
           analyzedAt: observation.analyzedAt || meta.analyzedAt || this.now().toISOString(),
         };
         const rules = this.rulesClassification(mailboxUser, message);
-        const merged = mergeLlmClassification(rules, observation, metadata);
+        const merged = mergeLlmClassification(rules, observation, metadata, { projects });
         const policy = this.matchingPolicy(mailbox.id, message);
         const finalClassification = policy ? applyLearnedPolicy(merged, policy) : merged;
         const saved = this.store.savePrecisionClassification(mailbox.id, message.id, finalClassification);

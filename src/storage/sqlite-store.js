@@ -20,6 +20,7 @@ import {
 import { deriveOperationalClassification } from '../domain/operational-classification.js';
 import { planNotionProjectSync } from '../domain/project-registry-diagnostic.js';
 import { PROJECT_REVIEW_REASONS } from '../domain/precision-classifier.js';
+import { isAiProjectDecision } from '../domain/precision-llm-project.js';
 import { normalizeIntelligentSearchToken, tokenizeIntelligentSearchText } from '../domain/intelligent-search.js';
 import { planProjectRegistration, planProjectBatch, normalizeProjectKey, normalizeProjectName } from '../domain/project-registration.js';
 import {
@@ -1136,6 +1137,9 @@ export class SQLiteMailStore {
               AND a.model = ?
               AND a.prompt_version = ?
               AND a.source IN ('ai', 'rules-fallback')
+              -- A provider that could not run says nothing about the mail, so it is tried again.
+              AND COALESCE(a.error_code, '') NOT LIKE 'OAUTH_PROVIDER_%'
+              AND COALESCE(a.error_code, '') != 'AI_CIRCUIT_OPEN'
           )
         )
       ORDER BY m.first_seen_at DESC, m.id DESC
@@ -1642,7 +1646,11 @@ export class SQLiteMailStore {
     if (!PRECISION_DUE.has(classification.duePrecision || 'none')) throw new Error('Invalid due precision.');
     if (classification.primaryProjectId != null) {
       const project = this.getProject(mailboxId, classification.primaryProjectId);
-      if (!project || project.status !== 'active') throw new Error('Primary project must reference an active project in the same mailbox.');
+      // Mail about finished work belongs to its closed project; only an AI decision may say so automatically.
+      const closedWork = project?.status === 'archived' && isAiProjectDecision(classification);
+      if (!project || (project.status !== 'active' && !closedWork)) {
+        throw new Error('Primary project must reference an active project in the same mailbox.');
+      }
     }
     const fingerprint = String(classification.fingerprint || digest(jsonText(classification, {})));
     const existing = this.db.prepare('SELECT fingerprint FROM precision_classifications WHERE message_id = ?')

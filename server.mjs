@@ -1715,7 +1715,10 @@ function normalizeLegacyProviderResponse(raw) {
   });
 }
 
-async function executeAiRoute(selectedProvider, prompt, model = providerModel(selectedProvider, runtimeConfig)) {
+async function executeAiRoute(selectedProvider, prompt, model = providerModel(selectedProvider, runtimeConfig), {
+  schema = 'mail-analysis.schema.json',
+  reasoningEffort,
+} = {}) {
   assertExternalAiAllowed();
   if (runtimeConfig.aiOptInVersion !== AI_OPT_IN_VERSION) {
     throw new HttpError(403, 'EXTERNAL_AI_OPT_IN_REQUIRED', 'OAuth LLM data-policy acceptance is required.');
@@ -1738,7 +1741,8 @@ async function executeAiRoute(selectedProvider, prompt, model = providerModel(se
         const result = await runOAuthCliProvider(selectedProvider, prompt, {
           model,
           configuredPath: oauthCliConfiguredPath(selectedProvider),
-          schemaPath: join(appRoot, 'schemas', 'mail-analysis.schema.json'),
+          schemaPath: join(appRoot, 'schemas', schema),
+          reasoningEffort,
         });
         attempts.push({ provider: selectedProvider, model, attempt, status: 'succeeded', authMode: status.authMode });
         return result;
@@ -2185,6 +2189,7 @@ async function selectivelyAdjudicateMessage(messageId) {
   }
 }
 
+const LLM_MESSAGES_PER_SYNC = 20;
 let llmClassificationInFlight = null;
 
 function llmClassificationReady() {
@@ -2195,7 +2200,12 @@ function llmClassificationReady() {
 
 function scheduleLlmForNewMail() {
   if (!llmClassificationReady() || llmClassificationInFlight) return;
-  llmClassificationInFlight = classifyLatestWithLlm({ limit: 8, force: false })
+  llmClassificationInFlight = classifyLatestWithLlm({ limit: LLM_MESSAGES_PER_SYNC, force: false })
+    .then((result) => {
+      if (result.processed) console.log(`[llm] classified ${result.accepted}/${result.processed} rejected=${result.rejected}`);
+      const code = result.rejectedCodes?.[0]?.code;
+      if (result.processed && !result.accepted) console.error(`[llm] no mail was classified: ${code || 'LLM_FAILED'}`);
+    })
     .catch((error) => {
       console.error(`[llm] background classification failed: ${error?.code || 'LLM_FAILED'}`);
     })
@@ -2217,6 +2227,7 @@ async function classifyLatestWithLlm({ limit = 8, force = false, messageIds = []
   const provider = runtimeConfig.aiProvider;
   const model = providerModel(provider, runtimeConfig);
   const mailbox = memory.ensureMailbox(mailboxUser);
+  const projects = memory.store.listProjects(mailbox.id, { includeArchived: true });
   const messages = messageIds.length
     ? [...new Set(messageIds)].map((messageId) => memory.store.getMessage(mailbox.id, messageId))
       .filter((message) => message && !message.deletedAt
@@ -2241,11 +2252,22 @@ async function classifyLatestWithLlm({ limit = 8, force = false, messageIds = []
     };
   }
   const batch = await classifyPrecisionBatch({
-    messages,
+    messages: messages.map((message) => ({
+      ...message,
+      attachmentNames: memory.store.getAttachmentsForMessage(mailbox.id, message.id).map((item) => item.name),
+      earlierInThread: memory.store.getThreadMessages(mailbox.id, message.id)
+        .filter((item) => item.id !== message.id && !item.deletedAt && item.receivedAt <= message.receivedAt)
+        .slice(-4).reverse(),
+    })),
     provider,
     model,
     promptVersion: PRECISION_LLM_PROMPT_VERSION,
-    runProvider: (prompt) => executeAiRoute(provider, prompt, model),
+    projects,
+    mailboxAddress: mailbox.address || mailboxUser,
+    runProvider: (prompt) => executeAiRoute(provider, prompt, model, {
+      schema: 'precision-classification.schema.json',
+      reasoningEffort: 'low',
+    }),
   });
   const accepted = memory.acceptLlmObservations(mailboxUser, batch.accepted, batch);
   const rejected = memory.recordLlmFailures(mailboxUser, batch.rejected, batch);
@@ -2979,9 +3001,8 @@ async function handleApi(req, res) {
         forceInitial: body.forceInitial === true,
         replyDrafts: replyDraftsEnabled(),
       });
-      const upserted = Number(syncResult.sync?.upserted || 0);
-      const received = Number(syncResult.sync?.fetchedFromGraph || 0);
-      if (upserted > 0 || received > 0) scheduleLlmForNewMail();
+      // Every sync also works through mail the model has not read yet, newest first.
+      scheduleLlmForNewMail();
       return json(res, 200, syncResult);
     }
 

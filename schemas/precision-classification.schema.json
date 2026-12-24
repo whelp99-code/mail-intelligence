@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "messages"
+  ],
+  "properties": {
+    "messages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "project",
+          "newProjectName",
+          "projectConfidence",
+          "projectEvidence",
+          "workState",
+          "nextActor",
+          "priority",
+          "confidence",
+          "evidence",
+          "rationale"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "newProjectName": {
+            "type": "string"
+          },
+          "projectConfidence": {
+            "type": "number"
+          },
+          "projectEvidence": {
+            "type": "string"
+          },
+          "workState": {
+            "enum": [
+              "action_required",
+              "waiting",
+              "decision_required",
+              "completed",
+              "reference",
+              "review_required"
+            ]
+          },
+          "nextActor": {
+            "enum": [
+              "me",
+              "internal_team",
+              "external_party",
+              "shared",
+              "none",
+              "unknown"
+            ]
+          },
+          "priority": {
+            "enum": [
+              "critical",
+              "high",
+              "normal",
+              "low"
+            ]
+          },
+          "confidence": {
+            "type": "number"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "rationale": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
