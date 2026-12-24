@@ -108,7 +108,7 @@ export class PrecisionIntelligenceService {
   syncWorkProjects(mailboxUser, items = []) {
     const mailbox = this.store.getMailbox(mailboxKey(mailboxUser));
     if (!mailbox) throw new Error('Project sync requires an existing mailbox.');
-    return this.store.transaction(() => {
+    const { changedTerms, ...result } = this.store.transaction(() => {
       const existing = this.store.listProjects(mailbox.id, { includeArchived: true });
       const keys = new Set(items.map((item) => normalizeProjectKey(item.projectKey)));
       // Which local project a CRM project was first matched to, so a later rename there does not create a second one.
@@ -118,11 +118,16 @@ export class PrecisionIntelligenceService {
         || projects.find((project) => project.projectKey === normalizeProjectKey(item.projectKey))
         || projects.find((project) => !keys.has(project.projectKey) && project.normalizedName === normalizeProjectName(item.name));
       const find = (item) => locate(existing, item);
+      // Several CRM rows can stand for one local project, which stays open while any of them is.
+      const open = new Set(items.filter((item) => item.status === 'active').map((item) => find(item)?.id));
+      const handled = new Set();
       const rows = items.flatMap((item) => {
         const project = find(item);
         if (!project) return [{ projectKey: item.projectKey, name: item.name, aliases: [], status: item.status, createdBy: 'import' }];
-        if (project.createdBy !== 'import' || project.status === item.status) return [];
-        return [{ projectKey: project.projectKey, name: project.name, aliases: project.aliases, status: item.status, createdBy: 'import' }];
+        const status = open.has(project.id) ? 'active' : 'archived';
+        if (project.createdBy !== 'import' || project.status === status || handled.has(project.id)) return [];
+        handled.add(project.id);
+        return [{ projectKey: project.projectKey, name: project.name, aliases: project.aliases, status, createdBy: 'import' }];
       });
       const created = rows.filter((row) => !find(row)).length;
       this.store.importProjects(mailbox.id, rows);
@@ -136,8 +141,50 @@ export class PrecisionIntelligenceService {
       }
       this.store.setMetadata(bindingKey, bindings);
       this.store.setMetadata(`project.context.v1.${mailbox.id}`, context);
-      return { received: items.length, created, statusChanged: rows.length - created, projects: registered.length };
+      const changedTerms = this.applyLearnedTerms(mailbox.id, items.map((item) => ({ project: locate(registered, item), terms: item.learnedTerms })));
+      return { received: items.length, created, statusChanged: rows.length - created, projects: registered.length, changedTerms };
     });
+    // Mail already here is filed too, but only the mail that carries a changed number is read again.
+    const affected = this.store.messageIdsContaining(mailbox.id, changedTerms);
+    const refiled = affected.filter((id) => this.classifyOne(mailboxUser, id, { refreshProjects: true }).changed).length;
+    return { ...result, termsChanged: changedTerms.length, refiled };
+  }
+
+  /**
+   * Contract and order numbers learned from settled mail work as aliases, so the rules file such mail without a model.
+   * Each sync replaces the learned set; names and aliases a person registered are never touched.
+   * Returns the numbers that were added or withdrawn.
+   */
+  applyLearnedTerms(mailboxId, entries) {
+    const metadataKey = `project.learned.v1.${mailboxId}`;
+    const learned = this.store.getMetadata(metadataKey, {});
+    const projects = this.store.listProjects(mailboxId, { includeArchived: true });
+    const own = (project) => project.aliases.filter((alias) => !(learned[project.id] || []).includes(alias));
+    // Two CRM rows may point at one local project; its numbers are then taken together.
+    const byProject = Map.groupBy(entries.filter(({ project, terms }) => project?.createdBy === 'import' && Array.isArray(terms)), ({ project }) => project.id);
+    const targets = [...byProject.values()].map((group) => ({ project: group[0].project, terms: group.flatMap(({ terms }) => terms) }));
+    // Only the projects replaced in this sync give up their learned terms; every other project keeps its own.
+    const replaced = new Set(targets.map(({ project }) => project.id));
+    const taken = new Set(projects.flatMap((project) => [project.name, ...(replaced.has(project.id) ? own(project) : project.aliases)]
+      .map(normalizeProjectName)));
+    const claims = new Map();
+    for (const term of targets.flatMap(({ terms }) => [...new Set(terms.map(normalizeProjectName))])) claims.set(term, (claims.get(term) || 0) + 1);
+    const rows = [];
+    const changed = new Set();
+    for (const { project, terms } of targets) {
+      const kept = own(project);
+      const before = learned[project.id] || [];
+      // A number two projects claim, or one already registered elsewhere, identifies neither.
+      const next = [...new Set(terms)].filter((term) => claims.get(normalizeProjectName(term)) === 1 && !taken.has(normalizeProjectName(term)))
+        .sort().slice(0, Math.max(0, 30 - kept.length));
+      if (JSON.stringify(next) === JSON.stringify(before)) continue;
+      for (const term of [...next.filter((item) => !before.includes(item)), ...before.filter((item) => !next.includes(item))]) changed.add(term);
+      learned[project.id] = next;
+      rows.push({ projectKey: project.projectKey, name: project.name, aliases: [...kept, ...next], status: project.status, createdBy: 'import' });
+    }
+    this.store.importProjects(mailboxId, rows);
+    this.store.setMetadata(metadataKey, learned);
+    return [...changed];
   }
 
   classifyOne(mailboxUser = '', messageOrId, options = {}) {
