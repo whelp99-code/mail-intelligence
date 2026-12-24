@@ -245,7 +245,7 @@ test('one mail that breaks the provider is isolated, retried daily and dropped a
     clock = new Date(Date.parse('2026-12-01T00:00:00.000Z') + hour * 3_600_000).toISOString();
     if (!store.listLlmCandidates(box.id, meta).length) continue;
     asked.push(hour);
-    service.recordLlmFailures('owner@example.test', [{ messageId: 'bad', code: 'OAUTH_PROVIDER_EXEC_FAILED' }], { ...meta, analyzedAt: clock });
+    service.recordLlmFailures('owner@example.test', [{ messageId: 'bad', code: hour ? 'EROFS' : 'OAUTH_PROVIDER_EXEC_FAILED' }], { ...meta, analyzedAt: clock });
   }
   assert.deepEqual(asked, [0, 24, 48, 72, 96, 120, 144]);
 });
@@ -358,4 +358,27 @@ test('an answer that is not valid JSON is asked again one mail at a time', async
   const run = await classifyPrecisionBatch({ messages: mails, provider: 'p', model: 'm', runProvider: async (prompt, batch) => batch.length > 1 ? 'oops'
     : JSON.stringify({ messages: [{ id: 'm1', workState: 'reference', nextActor: 'none', priority: 'low', confidence: 0.9, evidence: batch[0].subject }] }) });
   assert.deepEqual([run.accepted.map((item) => item.messageId), run.rejected], [['a', 'b'], []]);
+});
+
+test('#138 learned numbers are reversible and cannot override registered or ambiguous terms', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'learned-'));
+  const store = new SQLiteMailStore({ databasePath: join(directory, 'mail.sqlite'), migrationsDir: resolve('migrations') });
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
+  const service = new PrecisionIntelligenceService({ store });
+  const user = 'owner@example.test';
+  const box = service.ensureMailbox(user);
+  const project = store.createProject(box.id, { name: 'Alpha', projectKey: 'alpha', aliases: ['A-100'] });
+  const sync = (learnedAliases) => service.syncWorkProjects(user, [
+    { name: 'Renamed', projectKey: 'alpha', status: 'active', learnedAliases },
+    { name: 'Beta-2', projectKey: 'beta', status: 'active', learnedAliases: ['A-100', 'SHARED-3'] },
+  ]);
+  sync(['PO-45678', 'beta-2', 'shared-3']);
+  const aliases = () => store.listProjects(box.id, { includeLearned: true }).map((p) => p.aliases);
+  assert.deepEqual(aliases(), [['A-100', 'po-45678'], []]);
+  const source = mail('order', user, 'Order attached', '2026-12-01T00:00:00.000Z');
+  source.subject = 'PO-45678 confirmation';
+  assert.equal(service.rulesClassification(user, source).primaryProjectId, project.id);
+  sync([]);
+  assert.deepEqual(aliases()[0], ['A-100']);
+  assert.equal(service.rulesClassification(user, source).primaryProjectId, null);
 });

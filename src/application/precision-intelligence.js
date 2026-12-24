@@ -131,7 +131,7 @@ export class PrecisionIntelligenceService {
       for (const item of items) {
         const project = locate(registered, item);
         if (!project) continue;
-        context[project.id] = { parties: item.parties || '', period: item.period || '' };
+        context[project.id] = { learnedAliases: item.learnedAliases || [], parties: item.parties || '', period: item.period || '' };
         bindings[normalizeProjectKey(item.projectKey)] = project.id;
       }
       this.store.setMetadata(bindingKey, bindings);
@@ -182,7 +182,7 @@ export class PrecisionIntelligenceService {
       const next = this.keepClosedFiling(mailbox.id, previous, reconcileStoredAiProjectDecision({
         message,
         classification: previous,
-        projects: this.store.listProjects(mailbox.id),
+        projects: this.store.listProjects(mailbox.id, { includeLearned: true }),
         correction,
         peers,
       }), correction);
@@ -195,7 +195,7 @@ export class PrecisionIntelligenceService {
   }
 
   evaluateOne(mailbox, message, options = {}) {
-    const projects = this.store.listProjects(mailbox.id);
+    const projects = this.store.listProjects(mailbox.id, { includeLearned: true });
     const mailboxAddresses = this.store.getMailboxSenderAliases(mailbox.id);
     const previous = this.store.getPrecisionClassification(mailbox.id, message.id);
     const priorObservation = ['hybrid', 'user-corrected'].includes(previous?.source) && previous.provider !== 'rules'
@@ -576,7 +576,7 @@ export class PrecisionIntelligenceService {
   rulesClassification(mailboxUser, message) {
     const mailbox = this.ensureMailbox(mailboxUser);
     return classifyMessage(message, {
-      projects: this.store.listProjects(mailbox.id),
+      projects: this.store.listProjects(mailbox.id, { includeLearned: true }),
       mailboxAddress: mailbox.address || mailboxUser,
       mailboxAddresses: this.store.getMailboxSenderAliases(mailbox.id),
       now: this.now(),
@@ -595,7 +595,7 @@ export class PrecisionIntelligenceService {
     return {
       ...storedSummary,
       calculated,
-      projects: this.store.listProjects(mailbox.id).length,
+      projects: this.store.listProjects(mailbox.id, { includeLearned: true }).length,
       classificationRun,
     };
   }

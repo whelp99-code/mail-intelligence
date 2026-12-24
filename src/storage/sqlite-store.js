@@ -48,7 +48,10 @@ const PROVIDER_OUTAGES = JSON.stringify([
   'OAUTH_PROVIDER_NOT_INSTALLED', 'OAUTH_PROVIDER_NOT_AUTHENTICATED', 'OAUTH_RELOGIN_REQUIRED',
 ]);
 // An exhausted quota and a mail that breaks the CLI look the same: asked again once a day, for a week.
-const UNCLEAR_FAILURES = JSON.stringify(['OAUTH_PROVIDER_EXEC_FAILED', 'OAUTH_PROVIDER_TIMEOUT']);
+const CONTENT_FAILURES = JSON.stringify([
+  'LLM_JSON_INVALID', 'LLM_SCHEMA_INVALID', 'LLM_MESSAGE_UNKNOWN', 'LLM_ENUM_INVALID',
+  'LLM_CONFIDENCE_INVALID', 'LLM_EVIDENCE_REJECTED', 'LLM_MESSAGE_OMITTED',
+]);
 const DAY_MS = 86_400_000;
 const PRECISION_DUE = new Set(['exact', 'date', 'relative', 'ambiguous', 'none']);
 
@@ -1146,17 +1149,19 @@ export class SQLiteMailStore {
               AND a.source IN ('ai', 'rules-fallback')
               -- A provider that could not run says nothing about the mail, so it is tried again.
               AND COALESCE(a.error_code, '') NOT IN (SELECT value FROM json_each(?))
-              AND NOT (COALESCE(a.error_code, '') IN (SELECT value FROM json_each(?)) AND a.updated_at <= ? AND a.created_at > ?)
+              AND NOT (COALESCE(a.error_code, '') <> ''
+                AND a.error_code NOT IN (SELECT value FROM json_each(?))
+                AND a.updated_at <= ? AND a.created_at > ?)
               -- "A deal we do not track yet" is asked again once a project has been registered since.
-              AND (json_extract(pc.project_candidate_json, '$.choice') IS NOT 'new' OR a.updated_at >= (
+              AND (COALESCE(a.error_code, '') <> '' OR json_extract(pc.project_candidate_json, '$.choice') IS NOT 'new' OR a.updated_at >= (
                 SELECT COALESCE(MAX(p.created_at), '') FROM projects p WHERE p.mailbox_id = m.mailbox_id))
           )
         )
       -- Unread mail first, so one that keeps failing cannot hold back the rest.
       ORDER BY EXISTS (
         SELECT 1 FROM message_analysis failed
-        WHERE failed.message_id = m.id AND failed.prompt_version = ? AND failed.error_code IN (
-          SELECT value FROM json_each(?) UNION SELECT value FROM json_each(?))
+        WHERE failed.message_id = m.id AND failed.prompt_version = ? AND COALESCE(failed.error_code, '') <> ''
+          AND failed.error_code NOT IN (SELECT value FROM json_each(?))
       ), m.first_seen_at DESC, m.id DESC
       LIMIT ?
     `).all(
@@ -1166,12 +1171,11 @@ export class SQLiteMailStore {
       model,
       promptVersion,
       PROVIDER_OUTAGES,
-      UNCLEAR_FAILURES,
+      CONTENT_FAILURES,
       new Date(Date.parse(this.now()) - DAY_MS).toISOString(),
       new Date(Date.parse(this.now()) - 7 * DAY_MS).toISOString(),
       promptVersion,
-      PROVIDER_OUTAGES,
-      UNCLEAR_FAILURES,
+      CONTENT_FAILURES,
       boundedLimit(limit, 8, 30),
     );
     return rows.map((row) => this.getMessage(mailboxId, row.graph_id)).filter(Boolean);
@@ -1413,7 +1417,26 @@ export class SQLiteMailStore {
     return { key: cleanKey, value, updatedAt };
   }
 
-  listProjects(mailboxId, { includeArchived = false } = {}) {
+  listProjects(mailboxId, { includeArchived = false, includeLearned = false } = {}) {
+    if (includeLearned) {
+      // Resolve against current registrations so a later manual alias always wins.
+      const projects = this.listProjects(mailboxId, { includeArchived: true });
+      const context = this.getMetadata(`project.context.v1.${mailboxId}`, {});
+      const reserved = new Set(projects.flatMap((p) => [p.normalizedName, ...p.aliases.map(normalizeProjectName)]));
+      const owners = new Map();
+      for (const project of projects) {
+        for (const alias of context[project.id]?.learnedAliases || []) {
+          const term = normalizeProjectName(alias);
+          if (term.length < 2 || !/\d/.test(term) || reserved.has(term)) continue;
+          if (!owners.has(term)) owners.set(term, new Set());
+          owners.get(term).add(project);
+        }
+      }
+      for (const [term, matches] of owners) {
+        if (matches.size === 1) [...matches][0].aliases.push(term);
+      }
+      return projects.filter((project) => includeArchived || project.status === 'active');
+    }
     const rows = this.db.prepare(`
       SELECT * FROM projects
       WHERE mailbox_id = ? AND (? = 1 OR status = 'active')

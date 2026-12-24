@@ -2883,7 +2883,13 @@ async function handleApi(req, res) {
           throw new HttpError(400, 'PROJECTS_INVALID', `projects[${index}] is invalid.`);
         }
         keys.add(projectKey);
+        const { learnedAliases = [] } = item;
+        if (!Array.isArray(learnedAliases) || learnedAliases.length > 100 ||
+            learnedAliases.some((alias) => typeof alias !== 'string' || !/\d/.test(alias))) {
+          throw new HttpError(400, 'PROJECTS_INVALID', 'Expected learned contract or order numbers.');
+        }
         return { projectKey, name, status: item.status,
+          learnedAliases: learnedAliases.map((alias) => validatedText(alias, `projects[${index}].learnedAliases`, 200)),
           parties: validatedText(item.parties || '', `projects[${index}].parties`, 400),
           period: validatedText(item.period || '', `projects[${index}].period`, 40) };
       });

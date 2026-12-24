@@ -57,7 +57,7 @@ export function reclassifyProjectAnalysis(store, mailbox, expectedCount) {
     if (!Number.isSafeInteger(expectedCount) || expectedCount < 0 || count !== expectedCount) {
       throw Object.assign(new Error('Reclassification denominator changed.'), { code: 'RECLASSIFICATION_COUNT_DRIFT' });
     }
-    const projects = store.listProjects(mailbox.id);
+    const projects = store.listProjects(mailbox.id, { includeLearned: true });
     const policies = store.listLearningPolicies(mailbox.id);
     const result = { target: count, processed: 0, changed: 0, unchanged: 0,
       confirmed: 0, review_required: 0, candidate: 0, unassigned: 0 };
