@@ -378,7 +378,7 @@ test('learned contract numbers file mail without a model, never touch registered
   const box = service.ensureMailbox(user);
   const folder = store.ensureFolder({ mailboxId: box.id, graphId: 'inbox', wellKnownName: 'inbox', displayName: 'Inbox' });
   store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id,
-    message: mail('order', 'kim@partner.test', 'Please invoice order EPO2602-011.', '2026-12-01T00:00:00.000Z') });
+    message: mail('order', 'kim@partner.test', 'Please invoice order ＥＰＯ２６０２－０１１.', '2026-12-01T00:00:00.000Z') });
   const a = store.createProject(box.id, { name: 'Acme HCI', projectKey: 'a'.repeat(32), aliases: ['A-10001'], createdBy: 'import' });
   const b = store.createProject(box.id, { name: 'Beta VDI', projectKey: 'b'.repeat(32), createdBy: 'import' });
   const sync = (first, second) => service.syncWorkProjects(user, [
@@ -412,7 +412,11 @@ test('learned contract numbers file mail without a model, never touch registered
     { projectKey: 'mine', name: 'Mine', status: 'active', learnedTerms: ['X-55555'] },
     { projectKey: 'a'.repeat(32), name: 'Acme HCI', status: 'active', learnedTerms: ['EPO2602-011'] },
     { projectKey: 'c'.repeat(32), name: 'Acme HCI', status: 'active', learnedTerms: ['C260217'] }]);
-  assert.equal(shared.termsChanged > 0, true);
+  assert.equal(shared.termsChanged, 2);
+  assert.deepEqual(aliases()[0], ['A-10001', 'C260217', 'EPO2602-011']);
   assert.equal(filed(), a.id);
+  const both = (first, second) => { service.syncWorkProjects(user, [{ projectKey: 'a'.repeat(32), name: 'Acme HCI', status: first },
+    { projectKey: 'c'.repeat(32), name: 'Acme HCI', status: second }]); return store.getProject(box.id, a.id).status; };
+  assert.deepEqual([both('active', 'archived'), both('archived', 'archived'), both('archived', 'active')], ['active', 'archived', 'active']);
   assert.deepEqual(store.listProjects(box.id).find((project) => project.name === 'Mine').aliases, []);
 });

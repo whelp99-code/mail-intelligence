@@ -118,11 +118,16 @@ export class PrecisionIntelligenceService {
         || projects.find((project) => project.projectKey === normalizeProjectKey(item.projectKey))
         || projects.find((project) => !keys.has(project.projectKey) && project.normalizedName === normalizeProjectName(item.name));
       const find = (item) => locate(existing, item);
+      // Several CRM rows can stand for one local project, which stays open while any of them is.
+      const open = new Set(items.filter((item) => item.status === 'active').map((item) => find(item)?.id));
+      const handled = new Set();
       const rows = items.flatMap((item) => {
         const project = find(item);
         if (!project) return [{ projectKey: item.projectKey, name: item.name, aliases: [], status: item.status, createdBy: 'import' }];
-        if (project.createdBy !== 'import' || project.status === item.status) return [];
-        return [{ projectKey: project.projectKey, name: project.name, aliases: project.aliases, status: item.status, createdBy: 'import' }];
+        const status = open.has(project.id) ? 'active' : 'archived';
+        if (project.createdBy !== 'import' || project.status === status || handled.has(project.id)) return [];
+        handled.add(project.id);
+        return [{ projectKey: project.projectKey, name: project.name, aliases: project.aliases, status, createdBy: 'import' }];
       });
       const created = rows.filter((row) => !find(row)).length;
       this.store.importProjects(mailbox.id, rows);

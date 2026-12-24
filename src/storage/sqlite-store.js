@@ -995,12 +995,18 @@ export class SQLiteMailStore {
 
   messageIdsContaining(mailboxId, terms) {
     if (!terms.length) return [];
-    return this.db.prepare(`
-      SELECT m.graph_id FROM messages m
-      WHERE m.mailbox_id = ? AND m.deleted_at IS NULL AND EXISTS (
-        SELECT 1 FROM json_each(?) term WHERE instr(upper(m.subject || char(10) || m.body_text), upper(term.value)) > 0)
-      ORDER BY m.id
-    `).all(mailboxId, JSON.stringify(terms)).map((row) => row.graph_id);
+    // Same folding as the classifier, so a number typed in full-width characters is found too.
+    const fold = (value) => String(value || '').normalize('NFKC').toLowerCase();
+    const wanted = terms.map(fold);
+    const ids = [];
+    for (const row of this.db.prepare(`
+      SELECT graph_id, subject, COALESCE(NULLIF(body_text, ''), body_preview) AS body FROM messages
+      WHERE mailbox_id = ? AND deleted_at IS NULL ORDER BY id
+    `).iterate(mailboxId)) {
+      const text = `${fold(row.subject)}\n${fold(row.body)}`;
+      if (wanted.some((term) => text.includes(term))) ids.push(row.graph_id);
+    }
+    return ids;
   }
 
   getMessagesNeedingPrecision(mailboxId, { limit = 250 } = {}) {
