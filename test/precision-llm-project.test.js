@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { classifyPrecisionBatch } from '../src/application/llm-precision.js';
 import { PrecisionIntelligenceService } from '../src/application/precision-intelligence.js';
 import { normalizeGraphMessage } from '../src/domain/mail-normalizer.js';
 import { buildPrecisionLlmPrompt, mergeLlmClassification, parsePrecisionLlmResponse } from '../src/domain/precision-llm.js';
@@ -205,9 +206,43 @@ test('CRM projects are mirrored and mail about an untracked deal is asked again'
   const pending = () => store.listLlmCandidates(box.id, meta).map((item) => item.id);
   assert.deepEqual(pending(), ['one']);
   const later = { ...meta, analyzedAt: '2026-12-05T01:00:00.000Z' };
-  service.recordLlmFailures('owner@example.test', [{ messageId: 'one', code: 'OAUTH_PROVIDER_TIMEOUT' }], later);
+  service.recordLlmFailures('owner@example.test', [{ messageId: 'one', code: 'OAUTH_RELOGIN_REQUIRED' }], later);
   assert.equal(store.getPrecisionClassification(box.id, 'one').projectCandidate.choice, 'new');
   assert.deepEqual(pending(), ['one']);
   service.recordLlmFailures('owner@example.test', [{ messageId: 'one', code: 'LLM_EVIDENCE_REJECTED' }], later);
   assert.deepEqual(pending(), []);
+});
+
+test('one mail that breaks the provider is isolated, retried daily and dropped after a week', async (t) => {
+  const mails = ['good', 'bad', 'fine'].map((id) => ({ ...message, id, subject: `${id} subject line` }));
+  const answer = { workState: 'reference', nextActor: 'none', priority: 'low', confidence: 0.9 };
+  let calls = 0;
+  const ask = (code) => classifyPrecisionBatch({ messages: mails, provider: 'p', model: 'm', runProvider: async (prompt, batch) => {
+    calls += 1;
+    if (code === 'OAUTH_PROVIDER_NOT_AUTHENTICATED' || batch.some((item) => item.id === 'bad')) throw Object.assign(new Error('failed'), { code });
+    return JSON.stringify({ messages: batch.map((item, index) => ({ ...answer, id: `m${index + 1}`, evidence: item.subject })) });
+  } });
+  const split = await ask('OAUTH_PROVIDER_EXEC_FAILED');
+  assert.deepEqual([split.accepted.map((item) => item.messageId), split.rejected.map((item) => item.messageId), calls], [['good', 'fine'], ['bad'], 4]);
+  calls = 0;
+  assert.equal((await ask('OAUTH_PROVIDER_NOT_AUTHENTICATED')).rejected.length, 3);
+  assert.equal(calls, 1);
+
+  const directory = await mkdtemp(join(tmpdir(), 'llm-retry-'));
+  let clock = '2026-12-01T00:00:00.000Z';
+  const store = new SQLiteMailStore({ databasePath: join(directory, 'mail.sqlite'), migrationsDir: resolve('migrations'), now: () => clock });
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
+  const service = new PrecisionIntelligenceService({ store });
+  const box = service.ensureMailbox('owner@example.test');
+  const folder = store.ensureFolder({ mailboxId: box.id, graphId: 'inbox', wellKnownName: 'inbox', displayName: 'Inbox' });
+  store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id, message: mail('bad', 'kim@partner.test', 'Run a tool.', clock) });
+  const meta = { provider: 'p', model: 'm', promptVersion: 'v' };
+  const asked = [];
+  for (let hour = 0; hour < 24 * 12; hour += 6) {
+    clock = new Date(Date.parse('2026-12-01T00:00:00.000Z') + hour * 3_600_000).toISOString();
+    if (!store.listLlmCandidates(box.id, meta).length) continue;
+    asked.push(hour);
+    service.recordLlmFailures('owner@example.test', [{ messageId: 'bad', code: 'OAUTH_PROVIDER_EXEC_FAILED' }], { ...meta, analyzedAt: clock });
+  }
+  assert.deepEqual(asked, [0, 24, 48, 72, 96, 120, 144]);
 });

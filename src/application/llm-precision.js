@@ -12,6 +12,11 @@ function chunks(values, size) {
   return output;
 }
 
+// The provider itself is unavailable, so asking about each mail separately would fail the same way.
+const UNAVAILABLE = new Set([
+  'OAUTH_PROVIDER_NOT_INSTALLED', 'OAUTH_PROVIDER_NOT_AUTHENTICATED', 'OAUTH_RELOGIN_REQUIRED', 'AI_CIRCUIT_OPEN',
+]);
+
 function failure(message, error) {
   return {
     messageId: String(message?.id || ''),
@@ -35,11 +40,18 @@ export async function classifyPrecisionBatch({
   const safeBatch = Number.isInteger(batchSize) && batchSize > 0 ? Math.min(batchSize, 8) : 5;
   const accepted = [];
   const rejected = [];
-  for (const batch of chunks(messages.filter((message) => message?.id), safeBatch)) {
+  const queue = chunks(messages.filter((message) => message?.id), safeBatch);
+  while (queue.length) {
+    const batch = queue.shift();
     let execution;
     try {
       execution = await runProvider(buildPrecisionLlmPrompt(batch, { promptVersion, projects, mailboxAddress }), batch);
     } catch (error) {
+      if (batch.length > 1 && !UNAVAILABLE.has(error?.code)) {
+        // One mail can sink the whole answer. Ask about each alone so only that one is held responsible.
+        queue.unshift(...chunks(batch, 1));
+        continue;
+      }
       const analyzedAt = now();
       rejected.push(...batch.map((message) => ({ ...failure(message, error), analyzedAt })));
       continue;
