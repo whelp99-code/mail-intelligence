@@ -1024,6 +1024,15 @@ function validateMailboxUser(value) {
   return text;
 }
 
+/** Identifiers only: five digits or more, and not a bare short number that could be a price or a part count. */
+function validatedLearnedTerms(value, index) {
+  if (!Array.isArray(value) || value.length > 30 || value.some((term) => typeof term !== 'string'
+    || !/^[A-Z0-9][A-Z0-9-]{4,59}$/i.test(term) || term.replace(/\D/g, '').length < 5 || /^\d{1,7}$/.test(term))) {
+    throw new HttpError(400, 'PROJECTS_INVALID', `projects[${index}].learnedTerms is invalid.`);
+  }
+  return value;
+}
+
 function validateDomainProfiles(value) {
   const text = validatedText(value, 'domainProfiles', 500);
   if (!text) return '';
@@ -2885,7 +2894,8 @@ async function handleApi(req, res) {
         keys.add(projectKey);
         return { projectKey, name, status: item.status,
           parties: validatedText(item.parties || '', `projects[${index}].parties`, 400),
-          period: validatedText(item.period || '', `projects[${index}].period`, 40) };
+          period: validatedText(item.period || '', `projects[${index}].period`, 40),
+          ...(item.learnedTerms === undefined ? {} : { learnedTerms: validatedLearnedTerms(item.learnedTerms, index) }) };
       });
       try {
         return json(res, 200, requireMailMemory().syncWorkProjects(currentMailboxUser(), projects));

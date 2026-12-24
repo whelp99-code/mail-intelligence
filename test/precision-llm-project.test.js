@@ -200,8 +200,8 @@ test('CRM projects are mirrored and mail about an untracked deal is asked again'
     { projectKey: 'a'.repeat(32), name: 'Acme HCI (CRM)', status: 'archived', parties: 'Acme:customer', period: '2026-01-01' },
     { projectKey: 'b'.repeat(32), name: 'Gamma firewall', status: 'active', parties: 'Gamma:customer', period: '' },
   ];
-  assert.deepEqual(service.syncWorkProjects('owner@example.test', items), { received: 2, created: 1, statusChanged: 1, projects: 2 });
-  assert.deepEqual(service.syncWorkProjects('owner@example.test', items), { received: 2, created: 0, statusChanged: 0, projects: 2 });
+  assert.deepEqual(service.syncWorkProjects('owner@example.test', items), { received: 2, created: 1, statusChanged: 1, projects: 2, termsChanged: 0 });
+  assert.deepEqual(service.syncWorkProjects('owner@example.test', items), { received: 2, created: 0, statusChanged: 0, projects: 2, termsChanged: 0 });
   const kept = store.getProject(box.id, known.id);
   assert.deepEqual([kept.name, kept.aliases, kept.status], ['Acme HCI', ['A-100'], 'archived']);
   const context = service.llmContext('owner@example.test', []);
@@ -245,7 +245,7 @@ test('one mail that breaks the provider is isolated, retried daily and dropped a
     clock = new Date(Date.parse('2026-12-01T00:00:00.000Z') + hour * 3_600_000).toISOString();
     if (!store.listLlmCandidates(box.id, meta).length) continue;
     asked.push(hour);
-    service.recordLlmFailures('owner@example.test', [{ messageId: 'bad', code: 'OAUTH_PROVIDER_EXEC_FAILED' }], { ...meta, analyzedAt: clock });
+    service.recordLlmFailures('owner@example.test', [{ messageId: 'bad', code: 'EROFS' }], { ...meta, analyzedAt: clock });
   }
   assert.deepEqual(asked, [0, 24, 48, 72, 96, 120, 144]);
 });
@@ -298,7 +298,7 @@ test('filed mail stays filed when its project closes or another field is correct
 
   const crm = (name, status) => service.syncWorkProjects(user, [{ projectKey: 'c'.repeat(32), name, status }]);
   assert.equal(crm('Acme HCI', 'active').created, 0);
-  assert.deepEqual(crm('Acme HCI phase 2', 'archived'), { received: 1, created: 0, statusChanged: 1, projects: 1 });
+  assert.deepEqual(crm('Acme HCI phase 2', 'archived'), { received: 1, created: 0, statusChanged: 1, projects: 1, termsChanged: 0 });
   service.classifyStored(user, { force: true });
   assert.equal(store.getPrecisionClassification(box.id, 'person').primaryProjectId, project.id);
   service.correct(user, 'model', { primaryProjectId: project.id, reasonCode: 'project' });
@@ -358,4 +358,33 @@ test('an answer that is not valid JSON is asked again one mail at a time', async
   const run = await classifyPrecisionBatch({ messages: mails, provider: 'p', model: 'm', runProvider: async (prompt, batch) => batch.length > 1 ? 'oops'
     : JSON.stringify({ messages: [{ id: 'm1', workState: 'reference', nextActor: 'none', priority: 'low', confidence: 0.9, evidence: batch[0].subject }] }) });
   assert.deepEqual([run.accepted.map((item) => item.messageId), run.rejected], [['a', 'b'], []]);
+});
+
+test('learned contract numbers file mail without a model, never touch registered aliases, and can be withdrawn', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'learned-'));
+  const store = new SQLiteMailStore({ databasePath: join(directory, 'mail.sqlite'), migrationsDir: resolve('migrations') });
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
+  const user = 'owner@example.test';
+  const service = new PrecisionIntelligenceService({ store });
+  const box = service.ensureMailbox(user);
+  const folder = store.ensureFolder({ mailboxId: box.id, graphId: 'inbox', wellKnownName: 'inbox', displayName: 'Inbox' });
+  store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id,
+    message: mail('order', 'kim@partner.test', 'Please invoice order EPO2602-011.', '2026-12-01T00:00:00.000Z') });
+  const a = store.createProject(box.id, { name: 'Acme HCI', projectKey: 'a'.repeat(32), aliases: ['A-10001'], createdBy: 'import' });
+  const b = store.createProject(box.id, { name: 'Beta VDI', projectKey: 'b'.repeat(32), createdBy: 'import' });
+  const sync = (first, second) => service.syncWorkProjects(user, [
+    { projectKey: 'a'.repeat(32), name: 'Acme HCI', status: 'active', ...(first && { learnedTerms: first }) },
+    { projectKey: 'b'.repeat(32), name: 'Beta VDI', status: 'active', ...(second && { learnedTerms: second }) }]).termsChanged;
+  const aliases = () => [a, b].map((project) => store.getProject(box.id, project.id).aliases);
+  const filed = () => { service.classifyStored(user, { force: true }); return store.getPrecisionClassification(box.id, 'order').primaryProjectId; };
+
+  assert.equal(filed(), null);
+  assert.equal(sync(['EPO2602-011'], ['A-10001', 'C260217']), 2);
+  assert.deepEqual(aliases(), [['A-10001', 'EPO2602-011'], ['C260217']]);
+  assert.equal(filed(), a.id);
+  assert.equal(sync(['EPO2602-011'], ['A-10001', 'C260217']), 0);
+  assert.equal(sync(), 0);
+  sync(['EPO2602-011'], ['EPO2602-011']);
+  assert.deepEqual(aliases(), [['A-10001'], []]);
+  assert.equal(filed(), null);
 });

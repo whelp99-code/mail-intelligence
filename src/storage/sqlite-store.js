@@ -47,8 +47,12 @@ const PRECISION_PROJECT_RESOLUTIONS = new Set(['confirmed', 'candidate', 'unassi
 const PROVIDER_OUTAGES = JSON.stringify([
   'OAUTH_PROVIDER_NOT_INSTALLED', 'OAUTH_PROVIDER_NOT_AUTHENTICATED', 'OAUTH_RELOGIN_REQUIRED',
 ]);
-// An exhausted quota and a mail that breaks the CLI look the same: asked again once a day, for a week.
-const UNCLEAR_FAILURES = JSON.stringify(['OAUTH_PROVIDER_EXEC_FAILED', 'OAUTH_PROVIDER_TIMEOUT']);
+// The model answered and the answer about this mail was refused, so asking again would not help.
+const REFUSED_ANSWERS = JSON.stringify([
+  'LLM_JSON_INVALID', 'LLM_SCHEMA_INVALID', 'LLM_MESSAGE_UNKNOWN', 'LLM_MESSAGE_OMITTED', 'LLM_ENUM_INVALID',
+  'LLM_CONFIDENCE_INVALID', 'LLM_EVIDENCE_REJECTED', 'OAUTH_PROVIDER_TOOL_USE_REJECTED', 'OAUTH_PROVIDER_OUTPUT_TOO_LARGE',
+]);
+// Any other failure (exhausted quota, timeout, a full disk) may or may not be the mail's fault: asked again once a day, for a week.
 const DAY_MS = 86_400_000;
 const PRECISION_DUE = new Set(['exact', 'date', 'relative', 'ambiguous', 'none']);
 
@@ -1145,8 +1149,8 @@ export class SQLiteMailStore {
               AND a.prompt_version = ?
               AND a.source IN ('ai', 'rules-fallback')
               -- A provider that could not run says nothing about the mail, so it is tried again.
-              AND COALESCE(a.error_code, '') NOT IN (SELECT value FROM json_each(?))
-              AND NOT (COALESCE(a.error_code, '') IN (SELECT value FROM json_each(?)) AND a.updated_at <= ? AND a.created_at > ?)
+              AND (COALESCE(a.error_code, '') = '' OR a.error_code IN (SELECT value FROM json_each(?))
+                OR (a.error_code NOT IN (SELECT value FROM json_each(?)) AND NOT (a.updated_at <= ? AND a.created_at > ?)))
               -- "A deal we do not track yet" is asked again once a project has been registered since.
               AND (json_extract(pc.project_candidate_json, '$.choice') IS NOT 'new' OR a.updated_at >= (
                 SELECT COALESCE(MAX(p.created_at), '') FROM projects p WHERE p.mailbox_id = m.mailbox_id))
@@ -1155,8 +1159,8 @@ export class SQLiteMailStore {
       -- Unread mail first, so one that keeps failing cannot hold back the rest.
       ORDER BY EXISTS (
         SELECT 1 FROM message_analysis failed
-        WHERE failed.message_id = m.id AND failed.prompt_version = ? AND failed.error_code IN (
-          SELECT value FROM json_each(?) UNION SELECT value FROM json_each(?))
+        WHERE failed.message_id = m.id AND failed.prompt_version = ? AND failed.error_code != ''
+          AND failed.error_code NOT IN (SELECT value FROM json_each(?))
       ), m.first_seen_at DESC, m.id DESC
       LIMIT ?
     `).all(
@@ -1165,13 +1169,12 @@ export class SQLiteMailStore {
       provider,
       model,
       promptVersion,
+      REFUSED_ANSWERS,
       PROVIDER_OUTAGES,
-      UNCLEAR_FAILURES,
       new Date(Date.parse(this.now()) - DAY_MS).toISOString(),
       new Date(Date.parse(this.now()) - 7 * DAY_MS).toISOString(),
       promptVersion,
-      PROVIDER_OUTAGES,
-      UNCLEAR_FAILURES,
+      REFUSED_ANSWERS,
       boundedLimit(limit, 8, 30),
     );
     return rows.map((row) => this.getMessage(mailboxId, row.graph_id)).filter(Boolean);

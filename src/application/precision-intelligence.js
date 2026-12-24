@@ -136,8 +136,37 @@ export class PrecisionIntelligenceService {
       }
       this.store.setMetadata(bindingKey, bindings);
       this.store.setMetadata(`project.context.v1.${mailbox.id}`, context);
-      return { received: items.length, created, statusChanged: rows.length - created, projects: registered.length };
+      const termsChanged = this.applyLearnedTerms(mailbox.id, items.map((item) => ({ project: locate(registered, item), terms: item.learnedTerms })));
+      return { received: items.length, created, statusChanged: rows.length - created, projects: registered.length, termsChanged };
     });
+  }
+
+  /**
+   * Contract and order numbers learned from settled mail work as aliases, so the rules file such mail without a model.
+   * Each sync replaces the learned set; names and aliases a person registered are never touched.
+   */
+  applyLearnedTerms(mailboxId, entries) {
+    const metadataKey = `project.learned.v1.${mailboxId}`;
+    const learned = this.store.getMetadata(metadataKey, {});
+    const projects = this.store.listProjects(mailboxId, { includeArchived: true });
+    const own = (project) => project.aliases.filter((alias) => !(learned[project.id] || []).includes(alias));
+    const taken = new Set(projects.flatMap((project) => [project.name, ...own(project)].map(normalizeProjectName)));
+    const targets = entries.filter(({ project, terms }) => project?.createdBy === 'import' && Array.isArray(terms));
+    const claims = new Map();
+    for (const term of targets.flatMap(({ terms }) => [...new Set(terms.map(normalizeProjectName))])) claims.set(term, (claims.get(term) || 0) + 1);
+    const rows = [];
+    for (const { project, terms } of targets) {
+      const kept = own(project);
+      // A number two projects claim, or one already registered elsewhere, identifies neither.
+      const next = [...new Set(terms)].filter((term) => claims.get(normalizeProjectName(term)) === 1 && !taken.has(normalizeProjectName(term)))
+        .sort().slice(0, Math.max(0, 30 - kept.length));
+      if (JSON.stringify(next) === JSON.stringify(learned[project.id] || [])) continue;
+      learned[project.id] = next;
+      rows.push({ projectKey: project.projectKey, name: project.name, aliases: [...kept, ...next], status: project.status, createdBy: 'import' });
+    }
+    this.store.importProjects(mailboxId, rows);
+    this.store.setMetadata(metadataKey, learned);
+    return rows.length;
   }
 
   classifyOne(mailboxUser = '', messageOrId, options = {}) {
