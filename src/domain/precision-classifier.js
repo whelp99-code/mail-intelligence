@@ -731,8 +731,14 @@ function projectIdentities(projects) {
   }));
 }
 
-function explicitYears(text) {
-  return text.match(/(?<!\d)20\d{2}(?!\d)/g) || [];
+function explicitYears(text, { period = false } = {}) {
+  // A structured period can define the project year even when stored as a date.
+  const normalized = String(text ?? '').normalize('NFKC');
+  const value = period ? normalized : normalized
+    .replace(/(?<!\d)20\d{2}\s*[-./]\s*\d{1,2}\s*[-./]\s*\d{1,2}(?!\d)/g, ' ')
+    .replace(/(?<!\d)\d{1,2}[-./]\d{1,2}[-./]20\d{2}(?!\d)/g, ' ')
+    .replace(/20\d{2}년\s*\d{1,2}월(?:\s*\d{1,2}일)?/g, ' ');
+  return value.match(/(?<!\d)20\d{2}(?!\d)/g) || [];
 }
 
 export function resolveProject(message, projects = []) {
@@ -744,8 +750,7 @@ export function resolveProject(message, projects = []) {
   const currentBody = stripQuotedHistory(message.body || message.bodyPreview || '');
   const maskedBody = hideExcludedMentions(currentBody, identities);
   const bodyLines = maskedBody.split(/[\r\n]+/).map(normalizeComparable);
-  const subjectYears = explicitYears(maskedSubject);
-  const years = subjectYears.length ? subjectYears : explicitYears(maskedBody);
+  const years = [...explicitYears(maskedSubject), ...explicitYears(maskedBody)];
   const conflicts = [];
   const matches = [];
   for (const project of activeProjects) {
@@ -755,8 +760,8 @@ export function resolveProject(message, projects = []) {
     const bodyTerm = terms.find((term) => bodyLines.some((line) => containsActiveTerm(line, term.normalized)));
     if (!subjectTerm && !bodyTerm) continue;
     const namedYears = explicitYears(project.name);
-    const projectYears = namedYears.length ? namedYears : explicitYears(project.period || '');
-    const conflict = years.length && projectYears.length && !years.some((year) => projectYears.includes(year));
+    const projectYears = namedYears.length ? namedYears : explicitYears(project.period, { period: true });
+    const conflict = years.length && projectYears.length && years.some((year) => !projectYears.includes(year));
     const target = conflict ? conflicts : matches;
     target.push({
       projectId: Number(project.id),

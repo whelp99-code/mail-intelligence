@@ -462,3 +462,25 @@ test('#141 a shared renewal alias cannot confirm a different year', () => {
   assert.equal(classifyMessage(source, { projects: annual.slice(0, 1) }).primaryProjectId, null);
   assert.equal(classifyMessage(source, { projects: annual }).primaryProjectId, 2027);
 });
+
+test('#141 conflicting renewal years require review across subject and current body', () => {
+  const projects = [{ id: 1, name: 'Atlas 갱신 ２０２６', aliases: ['Atlas 갱신'] }];
+  for (const [subject, body] of [
+    ['Atlas 갱신 2026', '2027년 갱신 요청'],
+    ['Atlas 갱신', '２０２７년 견적 요청'],
+    ['Atlas 갱신 2027', ''],
+  ]) {
+    const result = classifyMessage({ ...message, subject, body }, { projects });
+    assert.equal(result.primaryProjectId, null);
+    assert.equal(result.projectResolution, 'review_required');
+  }
+});
+
+test('#141 calendar dates in mail do not override a renewal name or period', () => {
+  for (const project of [{ name: 'Atlas 갱신 2026' }, { name: 'Atlas 갱신', period: '2026-01-01' }]) {
+    const projects = [{ id: 1, aliases: ['Atlas 갱신'], ...project }];
+    const source = { ...message, subject: 'Atlas 갱신 2025-12-01', body: '2025년 12월 2일 (12/02/2025)' };
+    assert.equal(classifyMessage(source, { projects }).primaryProjectId, 1);
+    assert.equal(classifyMessage({ ...source, body: '2027년 갱신' }, { projects }).primaryProjectId, null);
+  }
+});
