@@ -731,6 +731,10 @@ function projectIdentities(projects) {
   }));
 }
 
+function explicitYears(text) {
+  return text.match(/(?<!\d)20\d{2}(?!\d)/g) || [];
+}
+
 export function resolveProject(message, projects = []) {
   const activeProjects = projects.filter((item) => String(item.status || 'active') === 'active');
   const identities = projectIdentities(activeProjects);
@@ -740,6 +744,9 @@ export function resolveProject(message, projects = []) {
   const currentBody = stripQuotedHistory(message.body || message.bodyPreview || '');
   const maskedBody = hideExcludedMentions(currentBody, identities);
   const bodyLines = maskedBody.split(/[\r\n]+/).map(normalizeComparable);
+  const subjectYears = explicitYears(maskedSubject);
+  const years = subjectYears.length ? subjectYears : explicitYears(maskedBody);
+  const conflicts = [];
   const matches = [];
   for (const project of activeProjects) {
     const terms = projectTerms(project);
@@ -747,7 +754,11 @@ export function resolveProject(message, projects = []) {
       || terms.find((term) => containsTerm(subject, term.normalized));
     const bodyTerm = terms.find((term) => bodyLines.some((line) => containsActiveTerm(line, term.normalized)));
     if (!subjectTerm && !bodyTerm) continue;
-    matches.push({
+    const namedYears = explicitYears(project.name);
+    const projectYears = namedYears.length ? namedYears : explicitYears(project.period || '');
+    const conflict = years.length && projectYears.length && !years.some((year) => projectYears.includes(year));
+    const target = conflict ? conflicts : matches;
+    target.push({
       projectId: Number(project.id),
       projectKey: project.projectKey || project.project_key || '',
       name: project.name,
@@ -772,6 +783,13 @@ export function resolveProject(message, projects = []) {
       projectCandidate: { matches },
       confidence: Math.max(...matches.map((item) => item.confidence)),
       reviewReasons: ['multiple_project_matches'],
+    };
+  }
+  if (conflicts.length) {
+    return {
+      primaryProjectId: null, projectResolution: 'review_required',
+      projectCandidate: { matches: conflicts, yearConflict: true },
+      confidence: 0, reviewReasons: ['project_conflict_requires_review'],
     };
   }
   const candidate = extractProjectCandidate(message.subject, currentBody);
@@ -1609,7 +1627,7 @@ export function projectResolutionMetadata(message, project, workState = '') {
   return {
     evidence: evidence(clause, 'project', `project-${candidate?.source || 'candidate'}`),
     confidence: Number(project.confidence.toFixed(3)),
-    reviewReasons: project.projectResolution === 'review_required'
+    reviewReasons: candidate?.yearConflict ? project.reviewReasons : project.projectResolution === 'review_required'
       ? PROJECT_REVIEW_REASONS.filter((reason) => reason !== 'project_conflict_requires_review' || workState !== 'review_required')
       : [],
   };
@@ -1792,7 +1810,8 @@ export function classifyMessage(message = {}, {
     due.duePrecision === 'ambiguous' ? 'ambiguous_due' : '',
   ]);
   let workState = state.workState;
-  if (project.projectResolution === 'review_required' && workState !== 'review_required') {
+  if (project.projectResolution === 'review_required' && workState !== 'review_required'
+    && !reviewReasons.includes('project_conflict_requires_review')) {
     reviewReasons.push('project_conflict_requires_review');
   }
   if (workState !== 'review_required' && actor.nextActor === 'unknown' && !['completed', 'reference'].includes(workState)) {
