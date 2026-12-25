@@ -1186,11 +1186,20 @@ export class SQLiteMailStore {
                 OR (a.error_code NOT IN (SELECT value FROM json_each(?)) AND NOT (a.updated_at <= ? AND a.created_at > ?)))
               -- Filter before LIMIT so unrelated newer mail cannot starve a related retry.
               AND (json_extract(pc.project_candidate_json, '$.choice') IS NOT 'new' OR NOT EXISTS (
-                SELECT 1 FROM json_each(?) p, json_each(p.value, '$.terms') term
+                -- Keep the correlated row outside both loops, even for a complete miss.
+                WITH signals AS MATERIALIZED (
+                  SELECT project_signal(COALESCE(m.subject, '')) AS subject,
+                    project_signal(COALESCE(NULLIF(m.body_text, ''), m.body_preview, '')) AS body,
+                    project_signal(COALESCE(json_extract(pc.project_candidate_json, '$.label'), '')) AS label,
+                    (SELECT group_concat(project_signal(att.name), '|')
+                     FROM attachments att WHERE att.message_id = m.id) AS filenames
+                )
+                SELECT 1 FROM signals s
+                CROSS JOIN json_each(?) p
+                CROSS JOIN json_each(p.value, '$.terms') term
                 WHERE json_extract(p.value, '$.created') > a.updated_at
-                  AND (instr(project_signal(COALESCE(m.subject, '')), term.value)
-                    OR instr(project_signal(COALESCE(NULLIF(m.body_text, ''), m.body_preview, '')), term.value)
-                    OR instr(project_signal(COALESCE(json_extract(pc.project_candidate_json, '$.label'), '')), term.value))
+                  AND (instr(s.subject, term.value) OR instr(s.body, term.value)
+                    OR instr(s.label, term.value) OR instr(s.filenames, term.value))
               ))
           )
         )

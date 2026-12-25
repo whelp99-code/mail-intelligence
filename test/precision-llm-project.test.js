@@ -432,10 +432,13 @@ test('#141 only related new deals return after registration, with human decision
   const folder = store.ensureFolder({ mailboxId: box.id, graphId: 'inbox', wellKnownName: 'inbox', displayName: 'Inbox' });
   const meta = { provider: 'openai-codex-oauth', model: 'test', promptVersion: 'test-v1', analyzedAt: clock };
   for (const [id, text] of Object.entries({
-    customer: '한빛 산업', partner: 'DELTA', name: 'Nova-Link', corrected: 'Delta', confirmed: 'Delta', unrelated: 'Other customer renewal 2027',
+    customer: '한빛 산업', partner: 'DELTA', name: 'Nova-Link', corrected: 'Delta', confirmed: 'Delta', file: 'equipment', unrelated: 'Other customer renewal 2027',
   })) {
     const body = `Please quote two units for ${text}.`;
-    store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id, message: mail(id, 'kim@example.test', body, clock) });
+    const input = mail(id, 'kim@example.test', body, clock);
+    if (id === 'file') input.attachments = [{ name: 'spec.pdf' }, { name: 'Nova-Link equipment.xlsx' }];
+    if (id === 'unrelated') input.attachments = [{ name: 'Nova' }, { name: 'Link' }];
+    store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id, message: input });
     const source = store.getMessage(box.id, id);
     const parsed = parsePrecisionLlmResponse(row({ project: 'new', newProjectName: 'Unit quote',
       projectEvidence: body, evidence: body }), [source], service.llmContext(owner, [source]));
@@ -448,7 +451,14 @@ test('#141 only related new deals return after registration, with human decision
   clock = '2026-12-05T00:00:00.000Z';
   service.syncWorkProjects(owner, [{ projectKey: 'b'.repeat(32), name: 'Nova Link', status: 'active',
     parties: '한빛산업:customer, Delta:partner', period: '2026-01-01' }]);
-  assert.deepEqual(store.listLlmCandidates(box.id, { ...meta, limit: 3 }).map((item) => item.id).sort(), ['customer', 'name', 'partner']);
+  assert.deepEqual(store.listLlmCandidates(box.id, { ...meta, limit: 4 }).map((item) => item.id).sort(), ['customer', 'file', 'name', 'partner']);
+  let misses = 0;
+  store.db.function('project_signal', (value) => {
+    if (value.includes('Other customer renewal')) misses++;
+    return '';
+  });
+  assert.deepEqual(store.listLlmCandidates(box.id, meta), []);
+  assert.equal(misses, 1);
   assert.deepEqual(store.getPrecisionClassification(box.id, 'corrected'), before);
   assert.equal(store.getPrecisionClassification(box.id, 'confirmed').reviewStatus, 'confirmed');
   const renewal = classifyMessage({ ...message, subject: 'Nova Link 2027년 갱신' }, { projects: store.listProjects(box.id) });
