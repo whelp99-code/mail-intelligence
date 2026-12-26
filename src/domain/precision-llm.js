@@ -184,11 +184,12 @@ function legacyStatusFor(workState, priority) {
   return 'active';
 }
 
-/** The rules only look for open projects, so names of finished ones are found here. */
+/** The rules only look for open projects, so names of finished ones are found here, those of another year apart. */
 function closedProjectNames(message, projects) {
   const closed = projects.filter((project) => project.status === 'archived').map((project) => ({ ...project, status: 'active' }));
   const { primaryProjectId, projectCandidate } = resolveProject(message, closed);
-  return primaryProjectId ? [primaryProjectId] : (projectCandidate?.matches || []).map((item) => item.projectId);
+  const ids = primaryProjectId ? [primaryProjectId] : (projectCandidate?.matches || []).map((item) => item.projectId);
+  return projectCandidate?.yearConflict ? { closedNames: [], closedOtherYear: ids } : { closedNames: ids, closedOtherYear: [] };
 }
 
 export function parsePrecisionLlmResponse(raw, messages = [], { projects = [] } = {}) {
@@ -256,7 +257,7 @@ export function parsePrecisionLlmResponse(raw, messages = [], { projects = [] } 
       priority,
       confidence,
       evidence,
-      project: project && { ...project, closedNames: closedProjectNames(message, projects) },
+      project: project && { ...project, ...closedProjectNames(message, projects) },
       rationale: clip(row.rationale, 400),
       legacyStatus: legacyStatusFor(workState, priority),
     });

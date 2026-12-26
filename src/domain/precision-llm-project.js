@@ -53,6 +53,8 @@ export function aiProjectResolution(rules = {}, observation = null, projects = [
     const project = projects.find((item) => Number(item.id) === observation.projectId);
     if (!project) return null;
     const named = { ...candidate, projectId: project.id, projectKey: project.projectKey || '', name: project.name };
+    // A renewal mail shares its name with last year's finished deal. Its own year says it is not that one.
+    if (observation.closedOtherYear?.includes(project.id)) return result('review_required', null, { ...named, yearConflict: true });
     // The mail already names this project; a weaker answer must not undo that.
     if (literal === project.id) return null;
     const others = literal ? [literal] : [...(rules.projectCandidate?.matches || []).map((item) => item.projectId), ...(observation.closedNames || [])];
@@ -63,6 +65,6 @@ export function aiProjectResolution(rules = {}, observation = null, projects = [
   // A literal project name in the current text outranks "none", "new" and "unsure".
   if (literal) return null;
   if (kind === 'new') return result('candidate', null, { ...candidate, label: observation.name });
-  if (kind === 'none') return certain && evidence && !observation.closedNames?.length ? result('unassigned', null, candidate) : null;
+  if (kind === 'none') return certain && evidence && !observation.closedNames?.length && !observation.closedOtherYear?.length ? result('unassigned', null, candidate) : null;
   return result('review_required', null, candidate);
 }

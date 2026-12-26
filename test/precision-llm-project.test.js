@@ -530,3 +530,15 @@ test('#141 model decisions preserve mandatory year review and rule evidence', ()
     assert.ok(result.reviewReasons.includes('project_conflict_requires_review'));
   }
 });
+
+test('#141 mail about the next renewal is not filed under last year\'s finished deal', () => {
+  const last = { id: 1, name: 'Atlas renewal 2026', aliases: ['Atlas renewal'], status: 'archived' };
+  const next = { id: 2, name: 'Atlas contract', aliases: [], status: 'active' };
+  const source = { ...message, subject: 'Atlas renewal 2027' };
+  const choose = (project, mail = source) => mergeLlmClassification(classifyMessage(mail, { projects: [next] }),
+    parsePrecisionLlmResponse(row({ project }), [mail], { projects: [last, next] }).accepted[0], {}, { projects: [last, next] });
+  assert.deepEqual([choose('1').primaryProjectId, choose('1').reviewStatus], [null, 'review_required']);
+  assert.equal(choose('2').primaryProjectId, 2);
+  assert.equal(choose('1', { ...message, subject: 'Atlas renewal 2026' }).primaryProjectId, 1);
+  assert.equal(choose('2', { ...message, subject: 'Atlas renewal' }).primaryProjectId, null);
+});
