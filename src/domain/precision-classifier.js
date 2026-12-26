@@ -772,6 +772,7 @@ export function resolveProject(message, projects = []) {
       matchedTerm: (subjectTerm || bodyTerm).raw,
       source: subjectTerm ? 'subject' : 'body',
       confidence: subjectTerm ? 0.98 : 0.91,
+      ...(conflict ? { yearConflict: true } : {}),
     });
   }
   if (conflicts.length && !hasMatchingYear) {

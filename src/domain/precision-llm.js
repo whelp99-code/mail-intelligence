@@ -188,8 +188,18 @@ function legacyStatusFor(workState, priority) {
 function closedProjectNames(message, projects) {
   const closed = projects.filter((project) => project.status === 'archived').map((project) => ({ ...project, status: 'active' }));
   const { primaryProjectId, projectCandidate } = resolveProject(message, closed);
-  const ids = primaryProjectId ? [primaryProjectId] : (projectCandidate?.matches || []).map((item) => item.projectId);
-  return projectCandidate?.yearConflict ? { closedNames: [], closedOtherYear: ids } : { closedNames: ids, closedOtherYear: [] };
+  if (primaryProjectId) return { closedNames: [primaryProjectId], closedOtherYear: [] };
+  const matches = projectCandidate?.matches || [];
+  const ids = (otherYear) => matches.filter((item) => Boolean(item.yearConflict) === otherYear).map((item) => item.projectId);
+  return { closedNames: ids(false), closedOtherYear: ids(true) };
+}
+
+/** An answer stored before finished projects of another year were told apart gets that distinction when it is used again. */
+export function withClosedYears(observation, message, projects) {
+  if (!observation?.project) return observation;
+  const { closedOtherYear } = closedProjectNames(message, projects);
+  const closedNames = (observation.project.closedNames || []).filter((id) => !closedOtherYear.includes(id));
+  return { ...observation, project: { ...observation.project, closedNames, closedOtherYear } };
 }
 
 export function parsePrecisionLlmResponse(raw, messages = [], { projects = [] } = {}) {
