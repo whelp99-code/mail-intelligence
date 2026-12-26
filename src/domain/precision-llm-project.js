@@ -41,7 +41,7 @@ export function parseAiProject(row = {}, projects = [], locate = () => null) {
  * so a person's decision always wins over this one.
  */
 export function aiProjectResolution(rules = {}, observation = null, projects = []) {
-  if (!observation) return null;
+  if (!observation || rules.projectCandidate?.yearConflict) return null;
   const { kind, confidence, evidence } = observation;
   const literal = rules.projectResolution === 'confirmed' ? rules.primaryProjectId : null;
   const candidate = { source: AI_PROJECT_SOURCE, choice: kind, confidence };

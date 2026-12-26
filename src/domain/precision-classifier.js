@@ -731,6 +731,16 @@ function projectIdentities(projects) {
   }));
 }
 
+function explicitYears(text, { period = false } = {}) {
+  // A structured period can define the project year even when stored as a date.
+  const normalized = String(text ?? '').normalize('NFKC');
+  const value = period ? normalized : normalized
+    .replace(/(?<!\d)20\d{2}\s*[-./]\s*\d{1,2}\s*[-./]\s*\d{1,2}(?!\d)/g, ' ')
+    .replace(/(?<!\d)\d{1,2}[-./]\d{1,2}[-./]20\d{2}(?!\d)/g, ' ')
+    .replace(/20\d{2}년\s*\d{1,2}월(?:\s*\d{1,2}일)?/g, ' ');
+  return value.match(/(?<!\d)20\d{2}(?!\d)/g) || [];
+}
+
 export function resolveProject(message, projects = []) {
   const activeProjects = projects.filter((item) => String(item.status || 'active') === 'active');
   const identities = projectIdentities(activeProjects);
@@ -740,14 +750,22 @@ export function resolveProject(message, projects = []) {
   const currentBody = stripQuotedHistory(message.body || message.bodyPreview || '');
   const maskedBody = hideExcludedMentions(currentBody, identities);
   const bodyLines = maskedBody.split(/[\r\n]+/).map(normalizeComparable);
+  const years = [...explicitYears(maskedSubject), ...explicitYears(maskedBody)];
+  const conflicts = [];
   const matches = [];
+  let hasMatchingYear = false;
   for (const project of activeProjects) {
     const terms = projectTerms(project);
     const subjectTerm = terms.find((term) => tags.some((tag) => normalizeComparable(tag.text) === term.normalized))
       || terms.find((term) => containsTerm(subject, term.normalized));
     const bodyTerm = terms.find((term) => bodyLines.some((line) => containsActiveTerm(line, term.normalized)));
     if (!subjectTerm && !bodyTerm) continue;
-    matches.push({
+    const namedYears = explicitYears(project.name);
+    const projectYears = namedYears.length ? namedYears : explicitYears(project.period, { period: true });
+    const conflict = years.length && projectYears.length && years.some((year) => !projectYears.includes(year));
+    if (!conflict && years.length && projectYears.length) hasMatchingYear = true;
+    const target = conflict ? conflicts : matches;
+    target.push({
       projectId: Number(project.id),
       projectKey: project.projectKey || project.project_key || '',
       name: project.name,
@@ -755,6 +773,13 @@ export function resolveProject(message, projects = []) {
       source: subjectTerm ? 'subject' : 'body',
       confidence: subjectTerm ? 0.98 : 0.91,
     });
+  }
+  if (conflicts.length && !hasMatchingYear) {
+    return {
+      primaryProjectId: null, projectResolution: 'review_required',
+      projectCandidate: { matches: [...conflicts, ...matches], yearConflict: true },
+      confidence: 0, reviewReasons: ['project_conflict_requires_review'],
+    };
   }
   if (matches.length === 1) {
     return {
@@ -1609,7 +1634,7 @@ export function projectResolutionMetadata(message, project, workState = '') {
   return {
     evidence: evidence(clause, 'project', `project-${candidate?.source || 'candidate'}`),
     confidence: Number(project.confidence.toFixed(3)),
-    reviewReasons: project.projectResolution === 'review_required'
+    reviewReasons: candidate?.yearConflict ? project.reviewReasons : project.projectResolution === 'review_required'
       ? PROJECT_REVIEW_REASONS.filter((reason) => reason !== 'project_conflict_requires_review' || workState !== 'review_required')
       : [],
   };
@@ -1792,7 +1817,8 @@ export function classifyMessage(message = {}, {
     due.duePrecision === 'ambiguous' ? 'ambiguous_due' : '',
   ]);
   let workState = state.workState;
-  if (project.projectResolution === 'review_required' && workState !== 'review_required') {
+  if (project.projectResolution === 'review_required' && workState !== 'review_required'
+    && !reviewReasons.includes('project_conflict_requires_review')) {
     reviewReasons.push('project_conflict_requires_review');
   }
   if (workState !== 'review_required' && actor.nextActor === 'unknown' && !['completed', 'reference'].includes(workState)) {

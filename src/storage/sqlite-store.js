@@ -229,6 +229,17 @@ function attachmentRow(row) {
   };
 }
 
+// CRM parties are supplied as name:role pairs. Never search for the role itself.
+function projectSearchTerms(project, parties = '') {
+  const names = parties.split(/[,;|/\n]+/).map((pair) => pair.split(':')[0]);
+  return [...new Set([project.name, ...project.aliases, ...names]
+    .map(normalizeProjectSignal).filter((term) => term.length >= 2 && !/^\d{4}$/.test(term)))];
+}
+
+function normalizeProjectSignal(value) {
+  return value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
 function projectRow(row) {
   if (!row) return null;
   return {
@@ -322,6 +333,7 @@ export class SQLiteMailStore {
     if (initialize) ensurePrivateDirectorySync(databaseDirectory);
     else if (!existsSync(this.databasePath)) throw new Error('Existing database required.');
     this.db = new DatabaseSync(this.databasePath);
+    this.db.function('project_signal', { deterministic: true }, normalizeProjectSignal);
     this.db.function('intelligent_normalize_email', { deterministic: true }, (value) => normalizeEmail(value));
     this.db.function('intelligent_identifier_matches', { deterministic: true }, (text, identifier) => {
       const expected = normalizeIntelligentSearchToken(identifier).toLowerCase();
@@ -1146,6 +1158,11 @@ export class SQLiteMailStore {
     promptVersion = '',
     force = false,
   } = {}) {
+    const context = this.getMetadata(`project.context.v1.${mailboxId}`, {});
+    const registered = this.listProjects(mailboxId, { includeArchived: true }).map((project) => ({
+      created: project.createdAt,
+      terms: projectSearchTerms(project, context[project.id]?.parties),
+    }));
     const rows = this.db.prepare(`
       SELECT m.graph_id
       FROM messages m
@@ -1167,9 +1184,38 @@ export class SQLiteMailStore {
               -- A provider that could not run says nothing about the mail, so it is tried again.
               AND (COALESCE(a.error_code, '') = '' OR a.error_code IN (SELECT value FROM json_each(?))
                 OR (a.error_code NOT IN (SELECT value FROM json_each(?)) AND NOT (a.updated_at <= ? AND a.created_at > ?)))
-              -- "A deal we do not track yet" is asked again once a project has been registered since.
-              AND (json_extract(pc.project_candidate_json, '$.choice') IS NOT 'new' OR a.updated_at >= (
-                SELECT COALESCE(MAX(p.created_at), '') FROM projects p WHERE p.mailbox_id = m.mailbox_id))
+              -- Filter before LIMIT so unrelated newer mail cannot starve a related retry.
+              AND (json_extract(pc.project_candidate_json, '$.choice') IS NOT 'new' OR NOT EXISTS (
+                -- Keep the correlated row outside both loops, even for a complete miss.
+                WITH signals AS MATERIALIZED (
+                  SELECT project_signal(COALESCE(m.subject, '')) AS subject,
+                    project_signal(COALESCE(NULLIF(m.body_text, ''), m.body_preview, '')) AS body,
+                    project_signal(COALESCE(json_extract(pc.project_candidate_json, '$.label'), '')) AS label,
+                    (SELECT group_concat(project_signal(att.name), '|')
+                     FROM attachments att WHERE att.message_id = m.id) AS filenames,
+                    -- Mirror llmContext: last four active predecessors in the first 500 thread rows.
+                    (SELECT group_concat(project_signal(subject) || '|' || project_signal(preview), '|')
+                     FROM (
+                       SELECT COALESCE(t.subject, '') AS subject,
+                         substr(COALESCE(NULLIF(t.body_preview, ''), t.body_text, ''), 1, 160) AS preview
+                       FROM (
+                         SELECT id, subject, body_preview, body_text, deleted_at, received_at,
+                           COALESCE(received_at, sent_at, updated_at) AS stamp
+                         FROM messages
+                         WHERE thread_id = m.thread_id AND mailbox_id = m.mailbox_id
+                         ORDER BY stamp, id LIMIT 500
+                       ) t
+                       WHERE t.id != m.id AND t.deleted_at IS NULL AND COALESCE(t.received_at, '') <= COALESCE(m.received_at, '')
+                       ORDER BY t.stamp DESC, t.id DESC LIMIT 4
+                     )) AS earlier
+                )
+                SELECT 1 FROM signals s
+                CROSS JOIN json_each(?) p
+                CROSS JOIN json_each(p.value, '$.terms') term
+                WHERE json_extract(p.value, '$.created') > a.updated_at
+                  AND (instr(s.subject, term.value) OR instr(s.body, term.value)
+                    OR instr(s.label, term.value) OR instr(s.filenames, term.value) OR instr(s.earlier, term.value))
+              ))
           )
         )
       -- Unread mail first, so one that keeps failing cannot hold back the rest.
@@ -1189,6 +1235,7 @@ export class SQLiteMailStore {
       PROVIDER_OUTAGES,
       new Date(Date.parse(this.now()) - DAY_MS).toISOString(),
       new Date(Date.parse(this.now()) - 7 * DAY_MS).toISOString(),
+      JSON.stringify(registered),
       promptVersion,
       REFUSED_ANSWERS,
       boundedLimit(limit, 8, 30),
@@ -1438,7 +1485,11 @@ export class SQLiteMailStore {
       WHERE mailbox_id = ? AND (? = 1 OR status = 'active')
       ORDER BY normalized_name, id
     `).all(mailboxId, includeArchived ? 1 : 0);
-    return rows.map(projectRow);
+    const context = this.getMetadata(`project.context.v1.${mailboxId}`, {});
+    return rows.map((row) => {
+      const period = context[row.id]?.period;
+      return period ? { ...projectRow(row), period } : projectRow(row);
+    });
   }
 
   getProject(mailboxId, projectId) {
