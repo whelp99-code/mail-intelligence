@@ -10,7 +10,7 @@ import { PrecisionIntelligenceService } from '../src/application/precision-intel
 import { projectReclassificationCount, reclassifyProjectAnalysis } from '../src/application/project-reclassification.js';
 import { projectGuidance } from '../src/domain-profiles/index.js';
 import { normalizeGraphMessage } from '../src/domain/mail-normalizer.js';
-import { buildPrecisionLlmPrompt, mergeLlmClassification, parsePrecisionLlmResponse } from '../src/domain/precision-llm.js';
+import { buildPrecisionLlmPrompt, mergeLlmClassification, parsePrecisionLlmResponse, withClosedYears } from '../src/domain/precision-llm.js';
 import { aiProjectResolution } from '../src/domain/precision-llm-project.js';
 import { classifyMessage, reconcileStoredAiProjectDecision, validateClassificationEvidence } from '../src/domain/precision-classifier.js';
 import { isProtectedWorkLinkProjection } from '../src/domain/work-link-projection.js';
@@ -529,4 +529,30 @@ test('#141 model decisions preserve mandatory year review and rule evidence', ()
     assert.deepEqual(result.evidence.project, rules.evidence.project);
     assert.ok(result.reviewReasons.includes('project_conflict_requires_review'));
   }
+});
+
+test('#141 mail about the next renewal is not filed under last year\'s finished deal', () => {
+  const last = { id: 1, name: 'Atlas renewal 2026', aliases: ['Atlas renewal'], status: 'archived' };
+  const next = { id: 2, name: 'Atlas contract', aliases: [], status: 'active' };
+  const source = { ...message, subject: 'Atlas renewal 2027' };
+  const choose = (project, mail = source) => mergeLlmClassification(classifyMessage(mail, { projects: [next] }),
+    parsePrecisionLlmResponse(row({ project }), [mail], { projects: [last, next] }).accepted[0], {}, { projects: [last, next] });
+  assert.deepEqual([choose('1').primaryProjectId, choose('1').reviewStatus], [null, 'review_required']);
+  assert.equal(choose('2').primaryProjectId, 2);
+  assert.equal(choose('1', { ...message, subject: 'Atlas renewal 2026' }).primaryProjectId, 1);
+  assert.equal(choose('2', { ...message, subject: 'Atlas renewal' }).primaryProjectId, null);
+
+  // Another finished project named beside it keeps its own meaning: it may be chosen, and it still blocks a third one.
+  const other = { id: 3, name: 'Beta migration', aliases: [], status: 'archived' };
+  const both = { ...message, subject: 'Atlas renewal 2027; Beta migration' };
+  const among = (project) => mergeLlmClassification(classifyMessage(both, { projects: [next] }),
+    parsePrecisionLlmResponse(row({ project }), [both], { projects: [last, next, other] }).accepted[0], {}, { projects: [last, next, other] }).primaryProjectId;
+  assert.deepEqual(['1', '2', '3'].map(among), [null, null, 3]);
+
+  // An answer stored before this distinction existed follows it when the mail is evaluated again.
+  const stored = (projectId) => ({ workState: 'action_required', nextActor: 'me', priority: 'normal', confidence: 0.9, evidence: {},
+    project: { kind: 'existing', projectId, confidence: 0.95, evidence: { exactText: 'x' }, closedNames: [1] } });
+  const again = (projectId) => mergeLlmClassification(classifyMessage(source, { projects: [next] }),
+    withClosedYears(stored(projectId), source, [last, next]), {}, { projects: [last, next] }).primaryProjectId;
+  assert.deepEqual([again(1), again(2)], [null, 2]);
 });

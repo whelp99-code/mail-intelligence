@@ -10,6 +10,7 @@ import {
 import {
   labelLlmFailure,
   mergeLlmClassification,
+  withClosedYears,
 } from '../domain/precision-llm.js';
 import { isAiProjectDecision } from '../domain/precision-llm-project.js';
 import { normalizeProjectKey, normalizeProjectName } from '../domain/project-registration.js';
@@ -266,8 +267,8 @@ export class PrecisionIntelligenceService {
         promptVersion: options.promptVersion,
       });
     if (priorObservation) {
-      automatic = mergeLlmClassification(automatic, priorObservation, previous,
-        { projects: this.store.listProjects(mailbox.id, { includeArchived: true }) });
+      const known = this.store.listProjects(mailbox.id, { includeArchived: true });
+      automatic = mergeLlmClassification(automatic, withClosedYears(priorObservation, message, known), previous, { projects: known });
     }
     if (keepAi && options.refreshProjects === true && !isAiProjectDecision(previous)) {
       const rules = classifyMessage(message, { projects, mailboxAddress: mailbox.address || mailbox.mailbox_key,

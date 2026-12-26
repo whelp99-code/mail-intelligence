@@ -1202,7 +1202,7 @@ export class SQLiteMailStore {
                          SELECT id, subject, body_preview, body_text, deleted_at, received_at,
                            COALESCE(received_at, sent_at, updated_at) AS stamp
                          FROM messages
-                         WHERE thread_id = m.thread_id AND mailbox_id = m.mailbox_id
+                         WHERE thread_id = m.thread_id AND +mailbox_id = m.mailbox_id -- the plus keeps SQLite on the thread index
                          ORDER BY stamp, id LIMIT 500
                        ) t
                        WHERE t.id != m.id AND t.deleted_at IS NULL AND COALESCE(t.received_at, '') <= COALESCE(m.received_at, '')
