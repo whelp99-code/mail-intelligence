@@ -753,6 +753,7 @@ export function resolveProject(message, projects = []) {
   const years = [...explicitYears(maskedSubject), ...explicitYears(maskedBody)];
   const conflicts = [];
   const matches = [];
+  let hasMatchingYear = false;
   for (const project of activeProjects) {
     const terms = projectTerms(project);
     const subjectTerm = terms.find((term) => tags.some((tag) => normalizeComparable(tag.text) === term.normalized))
@@ -762,6 +763,7 @@ export function resolveProject(message, projects = []) {
     const namedYears = explicitYears(project.name);
     const projectYears = namedYears.length ? namedYears : explicitYears(project.period, { period: true });
     const conflict = years.length && projectYears.length && years.some((year) => !projectYears.includes(year));
+    if (!conflict && years.length && projectYears.length) hasMatchingYear = true;
     const target = conflict ? conflicts : matches;
     target.push({
       projectId: Number(project.id),
@@ -771,6 +773,13 @@ export function resolveProject(message, projects = []) {
       source: subjectTerm ? 'subject' : 'body',
       confidence: subjectTerm ? 0.98 : 0.91,
     });
+  }
+  if (conflicts.length && !hasMatchingYear) {
+    return {
+      primaryProjectId: null, projectResolution: 'review_required',
+      projectCandidate: { matches: [...conflicts, ...matches], yearConflict: true },
+      confidence: 0, reviewReasons: ['project_conflict_requires_review'],
+    };
   }
   if (matches.length === 1) {
     return {
@@ -788,13 +797,6 @@ export function resolveProject(message, projects = []) {
       projectCandidate: { matches },
       confidence: Math.max(...matches.map((item) => item.confidence)),
       reviewReasons: ['multiple_project_matches'],
-    };
-  }
-  if (conflicts.length) {
-    return {
-      primaryProjectId: null, projectResolution: 'review_required',
-      projectCandidate: { matches: conflicts, yearConflict: true },
-      confidence: 0, reviewReasons: ['project_conflict_requires_review'],
     };
   }
   const candidate = extractProjectCandidate(message.subject, currentBody);

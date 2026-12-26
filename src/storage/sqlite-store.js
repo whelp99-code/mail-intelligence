@@ -1192,14 +1192,29 @@ export class SQLiteMailStore {
                     project_signal(COALESCE(NULLIF(m.body_text, ''), m.body_preview, '')) AS body,
                     project_signal(COALESCE(json_extract(pc.project_candidate_json, '$.label'), '')) AS label,
                     (SELECT group_concat(project_signal(att.name), '|')
-                     FROM attachments att WHERE att.message_id = m.id) AS filenames
+                     FROM attachments att WHERE att.message_id = m.id) AS filenames,
+                    -- Mirror llmContext: last four active predecessors in the first 500 thread rows.
+                    (SELECT group_concat(project_signal(subject) || '|' || project_signal(preview), '|')
+                     FROM (
+                       SELECT COALESCE(t.subject, '') AS subject,
+                         substr(COALESCE(NULLIF(t.body_preview, ''), t.body_text, ''), 1, 160) AS preview
+                       FROM (
+                         SELECT id, subject, body_preview, body_text, deleted_at, received_at,
+                           COALESCE(received_at, sent_at, updated_at) AS stamp
+                         FROM messages
+                         WHERE thread_id = m.thread_id AND mailbox_id = m.mailbox_id
+                         ORDER BY stamp, id LIMIT 500
+                       ) t
+                       WHERE t.id != m.id AND t.deleted_at IS NULL AND COALESCE(t.received_at, '') <= COALESCE(m.received_at, '')
+                       ORDER BY t.stamp DESC, t.id DESC LIMIT 4
+                     )) AS earlier
                 )
                 SELECT 1 FROM signals s
                 CROSS JOIN json_each(?) p
                 CROSS JOIN json_each(p.value, '$.terms') term
                 WHERE json_extract(p.value, '$.created') > a.updated_at
                   AND (instr(s.subject, term.value) OR instr(s.body, term.value)
-                    OR instr(s.label, term.value) OR instr(s.filenames, term.value))
+                    OR instr(s.label, term.value) OR instr(s.filenames, term.value) OR instr(s.earlier, term.value))
               ))
           )
         )

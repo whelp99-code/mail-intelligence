@@ -303,7 +303,7 @@ export function mergeLlmClassification(classification = {}, observation = {}, me
     },
     reviewReasons,
     reviewStatus: observation.workState === 'review_required' || confidence < 0.55
-      || project?.projectResolution === 'review_required'
+      || classification.projectCandidate?.yearConflict || project?.projectResolution === 'review_required'
       ? 'review_required'
       : 'auto',
     source: 'ai',

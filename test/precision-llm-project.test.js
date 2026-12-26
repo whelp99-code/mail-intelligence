@@ -432,10 +432,17 @@ test('#141 only related new deals return after registration, with human decision
   const folder = store.ensureFolder({ mailboxId: box.id, graphId: 'inbox', wellKnownName: 'inbox', displayName: 'Inbox' });
   const meta = { provider: 'openai-codex-oauth', model: 'test', promptVersion: 'test-v1', analyzedAt: clock };
   for (const [id, text] of Object.entries({
-    customer: '한빛 산업', partner: 'DELTA', name: 'Nova-Link', corrected: 'Delta', confirmed: 'Delta', file: 'equipment', unrelated: 'Other customer renewal 2027',
+    customer: '한빛 산업', partner: 'DELTA', name: 'Nova-Link', corrected: 'Delta', confirmed: 'Delta', file: 'equipment', reply: 'equipment', unrelated: 'Other customer renewal 2027',
   })) {
     const body = `Please quote two units for ${text}.`;
     const input = mail(id, 'kim@example.test', body, clock);
+    if (id === 'reply' || id === 'unrelated') {
+      const date = id === 'reply' ? '2026-12-03' : '2026-12-06';
+      const prior = mail(`context-${id}`, 'kim@example.test', 'Please quote Nova Link.', date + 'T00:00:00Z');
+      prior.conversationId = input.conversationId;
+      store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id, message: prior });
+      service.correct(owner, prior.graphId, { primaryProjectId: null, projectResolution: 'unassigned', reasonCode: 'project' });
+    }
     if (id === 'file') input.attachments = [{ name: 'spec.pdf' }, { name: 'Nova-Link equipment.xlsx' }];
     if (id === 'unrelated') input.attachments = [{ name: 'Nova' }, { name: 'Link' }];
     store.upsertNormalizedMessage({ mailboxId: box.id, folderId: folder.id, message: input });
@@ -451,7 +458,7 @@ test('#141 only related new deals return after registration, with human decision
   clock = '2026-12-05T00:00:00.000Z';
   service.syncWorkProjects(owner, [{ projectKey: 'b'.repeat(32), name: 'Nova Link', status: 'active',
     parties: '한빛산업:customer, Delta:partner', period: '2026-01-01' }]);
-  assert.deepEqual(store.listLlmCandidates(box.id, { ...meta, limit: 4 }).map((item) => item.id).sort(), ['customer', 'file', 'name', 'partner']);
+  assert.deepEqual(store.listLlmCandidates(box.id, { ...meta, limit: 5 }).map((item) => item.id).sort(), ['customer', 'file', 'name', 'partner', 'reply']);
   let misses = 0;
   store.db.function('project_signal', (value) => {
     if (value.includes('Other customer renewal')) misses++;
@@ -492,5 +499,34 @@ test('#141 calendar dates in mail do not override a renewal name or period', () 
     const source = { ...message, subject: 'Atlas 갱신 2025-12-01', body: '2025년 12월 2일 (12/02/2025)' };
     assert.equal(classifyMessage(source, { projects }).primaryProjectId, 1);
     assert.equal(classifyMessage({ ...source, body: '2027년 갱신' }, { projects }).primaryProjectId, null);
+  }
+});
+
+test('#141 a yearless alias cannot win by eliminating a conflicting renewal', () => {
+  const projects = [
+    { id: 1, name: 'Atlas ERP renewal 2026', aliases: ['Atlas ERP renewal'] },
+    { id: 2, name: 'Atlas VDI deployment', aliases: ['Atlas'] },
+  ];
+  const result = classifyMessage({ ...message, subject: 'Atlas ERP renewal 2027' }, { projects });
+  assert.equal(result.primaryProjectId, null);
+  assert.equal(result.projectCandidate.yearConflict, true);
+  assert.equal(result.projectResolution, 'review_required');
+});
+
+test('#141 model decisions preserve mandatory year review and rule evidence', () => {
+  const projects = [{ id: 1, name: 'Atlas renewal 2026', aliases: ['Atlas renewal'] }];
+  const source = { ...message, subject: 'Atlas renewal 2027' };
+  const rules = classifyMessage(source, { projects });
+  for (const project of ['1', 'new', 'none']) {
+    const parsed = parsePrecisionLlmResponse(row({ project, newProjectName: project === 'new' ? source.subject : '',
+      projectEvidence: source.subject }), [source], { projects });
+    assert.deepEqual(parsed.rejected, []);
+    const result = mergeLlmClassification(rules, parsed.accepted[0], {}, { projects });
+    assert.equal(result.primaryProjectId, null);
+    assert.equal(result.projectResolution, 'review_required');
+    assert.equal(result.reviewStatus, 'review_required');
+    assert.deepEqual(result.projectCandidate, rules.projectCandidate);
+    assert.deepEqual(result.evidence.project, rules.evidence.project);
+    assert.ok(result.reviewReasons.includes('project_conflict_requires_review'));
   }
 });
