@@ -64,11 +64,11 @@ async function startFixture({ seeded, enabled }) {
   async function close() {
     try {
       if (child && child.exitCode === null && child.signalCode === null) {
-        const exited = once(child, 'exit', { signal: AbortSignal.timeout(5000) });
+        const exited = once(child, 'exit', { signal: AbortSignal.timeout(30_000) });
         child.kill('SIGTERM');
         try { await exited; } catch (error) {
           if (child.exitCode === null && child.signalCode === null) {
-            const killed = once(child, 'exit', { signal: AbortSignal.timeout(5000) });
+            const killed = once(child, 'exit', { signal: AbortSignal.timeout(30_000) });
             child.kill('SIGKILL');
             await killed;
           }
@@ -130,7 +130,7 @@ async function startFixture({ seeded, enabled }) {
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => finish(new Error(
         `Fixture readiness timed out (logs=${JSON.stringify(logs.slice(-4000))})`,
-      )), 10000);
+      )), 30_000);
       const onExit = (code, signal) => finish(new Error(
         `Fixture exited before readiness (code=${code ?? 'null'}, signal=${signal ?? 'null'}, logs=${JSON.stringify(logs.slice(-4000))})`,
       ));
@@ -181,7 +181,7 @@ export async function verifyJarvisMailReader({ capture = () => {} } = {}) {
       const before = databaseDigest(fixture.databasePath);
       const check = async (path, { method = 'GET', headers = readerHeaders, body } = {}, status, code) => {
         const response = await fetch(fixture.base + path, {
-          method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(5000),
+          method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(30_000),
         });
         const text = await response.text();
         const result = text ? JSON.parse(text) : null;

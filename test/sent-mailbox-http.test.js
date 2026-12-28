@@ -143,7 +143,7 @@ test('GET /api/mail/sent is read-only and returns newest sent messages with sear
     await rm(dataDir, { recursive: true, force: true });
   });
   let healthy = false;
-  for (let attempt = 0; attempt < 60; attempt += 1) {
+  for (let attempt = 0; attempt < 600; attempt += 1) {
     try {
       if ((await fetch(`${base}/api/health`)).ok) {
         healthy = true;

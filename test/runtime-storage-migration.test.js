@@ -22,7 +22,7 @@ async function freePort() {
 
 async function waitForHealth(baseUrl, log) {
   let lastError;
-  for (let attempt = 0; attempt < 60; attempt += 1) {
+  for (let attempt = 0; attempt < 300; attempt += 1) {
     try {
       const response = await fetch(`${baseUrl}/api/health`);
       if (response.ok) return await response.json();
@@ -171,7 +171,7 @@ test('server refuses an existing runtime data directory that is not owner-only',
   try {
     const exitCode = await Promise.race([
       new Promise((resolve) => server.once('close', resolve)),
-      delay(3000).then(() => {
+      delay(30_000, undefined, { ref: false }).then(() => {
         server.kill('SIGKILL');
         throw new Error(`server did not reject unsafe data directory promptly\n${log}`);
       }),

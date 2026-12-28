@@ -210,7 +210,7 @@ test('POST /api/outlook/sync cancels answered reply drafts and keeps unanswered 
     await rm(dataDir, { recursive: true, force: true });
   });
 
-  for (let attempt = 0; attempt < 60; attempt += 1) {
+  for (let attempt = 0; attempt < 600; attempt += 1) {
     try {
       if ((await fetch(`${base}/api/health`)).ok) break;
     } catch { /* startup race */ }

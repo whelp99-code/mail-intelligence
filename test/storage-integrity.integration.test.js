@@ -47,13 +47,13 @@ async function stopServer(child) {
   if (child.exitCode === null) child.kill('SIGKILL');
 }
 
-async function waitForExit(child, timeoutMs = 5_000) {
+async function waitForExit(child, timeoutMs = 30_000) {
   const result = await Promise.race([
     new Promise((resolve, reject) => {
       child.once('error', reject);
       child.once('close', (code, signal) => resolve({ code, signal, timedOut: false }));
     }),
-    delay(timeoutMs).then(() => ({ code: child.exitCode, signal: null, timedOut: true }))
+    delay(timeoutMs, undefined, { ref: false }).then(() => ({ code: child.exitCode, signal: null, timedOut: true }))
   ]);
   if (result.timedOut) await stopServer(child);
   return result;

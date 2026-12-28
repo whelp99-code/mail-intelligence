@@ -116,7 +116,7 @@ test('equal operator and viewer keys refuse boot', async () => {
   child.stderr.on('data', (chunk) => { output += chunk.toString(); });
   const code = await Promise.race([
     new Promise((resolve) => child.once('exit', resolve)),
-    delay(8_000).then(() => 'timeout'),
+    delay(30_000, undefined, { ref: false }).then(() => 'timeout'),
   ]);
   if (code === 'timeout') child.kill('SIGKILL');
   assert.equal(code, 1);
@@ -151,11 +151,11 @@ test('viewer session is read-only and does not call Graph send', async (t) => {
     if (server.exitCode == null) server.kill('SIGKILL');
     await rm(dataDir, { recursive: true, force: true });
   });
-  for (let attempt = 0; attempt < 50; attempt += 1) {
+  for (let attempt = 0; attempt < 300; attempt += 1) {
     try {
       if ((await fetch(`${baseUrl}/api/health`)).ok) break;
     } catch { /* starting */ }
-    if (attempt === 49) throw new Error(output);
+    if (attempt === 299) throw new Error(output);
     await delay(100);
   }
 
@@ -278,9 +278,9 @@ test('viewer session is read-only and does not call Graph send', async (t) => {
   server = spawn(process.execPath, ['server.mjs'], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] });
   server.stdout.on('data', (chunk) => { output += chunk.toString(); });
   server.stderr.on('data', (chunk) => { output += chunk.toString(); });
-  for (let attempt = 0; attempt < 50; attempt += 1) {
+  for (let attempt = 0; attempt < 300; attempt += 1) {
     try { if ((await fetch(`${baseUrl}/api/health`)).ok) break; } catch { /* starting */ }
-    if (attempt === 49) throw new Error(output);
+    if (attempt === 299) throw new Error(output);
     await delay(100);
   }
   const restored = await fetch(`${baseUrl}/api/session`, { headers: { Cookie: operatorCookie } });

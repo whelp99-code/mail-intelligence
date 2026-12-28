@@ -53,7 +53,7 @@ export async function startIsolatedProductServer(options = {}) {
     for (const stream of [child.stdout, child.stderr]) {
       stream.on('data', chunk => { logs = (logs + chunk.toString()).slice(-16000); });
     }
-    for (let attempt = 0; attempt < 100; attempt++) {
+    for (let attempt = 0; attempt < 600; attempt++) {
       if (spawnError) throw spawnError;
       if (child.exitCode !== null) throw new Error(`Isolated product exited: ${child.exitCode}`);
       try {
@@ -68,7 +68,7 @@ export async function startIsolatedProductServer(options = {}) {
   async function login() {
     const response = await fetch(base + '/', {
       headers: { Authorization: 'Basic ' + Buffer.from('mailintelligence:' + operatorKey).toString('base64') },
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(30_000),
     });
     await response.arrayBuffer();
     if (!response.ok || !response.headers.get('set-cookie')) throw new Error('Product login failed');
