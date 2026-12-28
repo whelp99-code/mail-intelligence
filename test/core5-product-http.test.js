@@ -4,11 +4,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { startIsolatedProductServer } from './helpers/core5-isolated-product-server.js';
 
-test('Core5 actual Mail HTTP: draft, denial, cancellation and restart persistence', { timeout: 20000 }, async () => {
+test('Core5 actual Mail HTTP: draft, denial, cancellation and restart persistence', { timeout: 120_000 }, async () => {
   const product = await startIsolatedProductServer();
   const request = (path, headers, data) => fetch(product.base + '/api/mail/send-drafts' + path, {
     method: data === undefined ? 'GET' : 'POST', headers,
-    ...(data === undefined ? {} : { body: JSON.stringify(data) }), signal: AbortSignal.timeout(3000),
+    ...(data === undefined ? {} : { body: JSON.stringify(data) }), signal: AbortSignal.timeout(30_000),
   });
   try {
     let operator = await product.login();

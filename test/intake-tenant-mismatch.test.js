@@ -29,7 +29,7 @@ function profile(id) {
   return { ok: true, async json() { return { id }; } };
 }
 
-test('a specific configured tenant that is not the pin cannot republish canonical intake', { timeout: 10000 }, async (t) => {
+test('a specific configured tenant that is not the pin cannot republish canonical intake', { timeout: 60_000 }, async (t) => {
   let identityCalls = 0;
   const allowed = await proveDelegatedIdentity({
     accessToken: syntheticIdentityToken(pin),

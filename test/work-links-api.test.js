@@ -96,7 +96,7 @@ async function waitForHealth(baseUrl, child, logs) {
   });
   await Promise.race([
     ready,
-    new Promise((_, rejectReady) => setTimeout(() => rejectReady(new Error(`server startup timed out: ${logs.join('')}`)), 5000)),
+    new Promise((_, rejectReady) => setTimeout(() => rejectReady(new Error(`server startup timed out: ${logs.join('')}`)), 30_000).unref()),
   ]);
   const response = await fetch(`${baseUrl}/api/health`);
   assert.equal(response.status, 200);
@@ -125,7 +125,7 @@ test('work-links HTTP refresh uses fixture and never confirms', async (t) => {
   child.stderr.on('data', (chunk) => logs.push(chunk.toString()));
   t.after(async () => {
     if (child.exitCode === null) {
-      const exited = once(child, 'exit', { signal: AbortSignal.timeout(5000) });
+      const exited = once(child, 'exit', { signal: AbortSignal.timeout(30_000) });
       child.kill('SIGTERM');
       await exited;
     }

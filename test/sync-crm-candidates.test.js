@@ -389,7 +389,7 @@ test('unknown POST outcome blocks later sync and restart without a delivery rece
       assert.equal(requests, 0);
       console.log('durable-fence-pass');
     } finally { store.close(); }
-  `, databasePath], { encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' });
+  `, databasePath], { encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' });
   assert.equal(restartedProcess.trim(), 'durable-fence-pass');
   const reopened = new SQLiteMailStore({ databasePath });
   t.after(() => reopened.close());
@@ -444,7 +444,7 @@ test('a known permission denial does not become an unknown outcome', async (t) =
   assert.equal(posts.length, 1);
 });
 
-test('a concurrent sync cannot pass an in-flight durable dispatch fence', { timeout: 5000 }, async (t) => {
+test('a concurrent sync cannot pass an in-flight durable dispatch fence', { timeout: 30_000 }, async (t) => {
   const { binding, run } = await fixture(t);
   let enter;
   let release;

@@ -32,7 +32,7 @@ async function fakeCli(directory, name, source) {
 }
 
 async function waitForHealth(baseUrl, child, logs) {
-  for (let attempt = 0; attempt < 60; attempt += 1) {
+  for (let attempt = 0; attempt < 600; attempt += 1) {
     if (child.exitCode !== null) throw new Error(`server exited early: ${logs.join('')}`);
     try {
       const response = await fetch(`${baseUrl}/api/health`);

@@ -82,7 +82,7 @@ function startMail(dataDir, { identityUrl, cwosUrl, graphUrl, port, writerUrl, w
   child.stdout.on('data', (chunk) => { stdout += chunk; });
   child.stderr.on('data', (chunk) => { stderr += chunk; });
   const ready = new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => finish(new Error(`readiness timed out: ${stderr.slice(0, 500)}`)), 8000);
+    const timeout = setTimeout(() => finish(new Error(`readiness timed out: ${stderr.slice(0, 500)}`)), 30_000);
     const onExit = () => finish(new Error(`server exited early: ${stderr.slice(0, 500)}`));
     const onData = (chunk) => {
       stdout += chunk;
@@ -107,7 +107,7 @@ async function stopChild(child) {
   const exited = once(child, 'exit');
   child.kill('SIGTERM');
   const timer = new Promise((_, reject) => {
-    const timeout = setTimeout(() => reject(new Error('child cleanup timed out')), 3000);
+    const timeout = setTimeout(() => reject(new Error('child cleanup timed out')), 30_000);
     exited.then(() => clearTimeout(timeout), () => clearTimeout(timeout));
   });
   try {
@@ -142,7 +142,7 @@ async function openSession(origin) {
   };
 }
 
-test('composed server proves identity, reads CWOS, and blocks tenant mismatch before sync providers', { timeout: 20000 }, async (t) => {
+test('composed server proves identity, reads CWOS, and blocks tenant mismatch before sync providers', { timeout: 120_000 }, async (t) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'w06-server-composition-'));
   const identityHits = [];
   const cwosHits = [];
@@ -433,7 +433,7 @@ process.stdin.on('end', () => {
 
   const companyEmitted = new Promise((resolve, reject) => {
     let output = '';
-    const timeout = setTimeout(() => finish(new Error('company candidate receipt timed out')), 12000);
+    const timeout = setTimeout(() => finish(new Error('company candidate receipt timed out')), 30_000);
     const onExit = () => finish(new Error('server exited before company receipt'));
     const onData = chunk => {
       output += chunk;

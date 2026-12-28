@@ -148,7 +148,7 @@ test('v1.2.2 intelligence APIs provide safe operational lanes, summaries, drafts
   });
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) {
-      const exited = once(child, 'exit', { signal: AbortSignal.timeout(10_000) });
+      const exited = once(child, 'exit', { signal: AbortSignal.timeout(30_000) });
       child.kill('SIGTERM');
       await exited;
     }

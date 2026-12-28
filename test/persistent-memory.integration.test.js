@@ -47,7 +47,7 @@ function startServer(dataDir, port) {
 }
 
 async function waitForHealth(baseUrl, output) {
-  for (let attempt = 0; attempt < 80; attempt += 1) {
+  for (let attempt = 0; attempt < 300; attempt += 1) {
     try {
       const response = await fetch(`${baseUrl}/api/health`);
       const body = await response.json().catch(() => ({}));

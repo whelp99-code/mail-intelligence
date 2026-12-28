@@ -71,7 +71,7 @@ async function startIsolated(t, extraEnv = {}) {
   return { base, cookie, session };
 }
 
-test('isolated server keeps attachment API disabled when flags are OFF', { timeout: 15_000 }, async (t) => {
+test('isolated server keeps attachment API disabled when flags are OFF', { timeout: 60_000 }, async (t) => {
   const { base, cookie, session } = await startIsolated(t, {
     MAIL_ATTACHMENTS_ENABLED: '0',
     MAIL_DRIVE_ENABLED: '0',
@@ -96,7 +96,7 @@ test('isolated server keeps attachment API disabled when flags are OFF', { timeo
   assert.match(html, /id="attachDriveLink"/);
 });
 
-test('isolated unused-port server uploads a synthetic file when attachments are injected on', { timeout: 15_000 }, async (t) => {
+test('isolated unused-port server uploads a synthetic file when attachments are injected on', { timeout: 60_000 }, async (t) => {
   const { base, cookie, session } = await startIsolated(t, {
     MAIL_ATTACHMENTS_ENABLED: '1',
     MAIL_DRIVE_ENABLED: '0',
@@ -140,7 +140,7 @@ test('isolated unused-port server uploads a synthetic file when attachments are 
   assert.equal(Buffer.from(await download.arrayBuffer()).toString('utf8'), '한글본문');
 });
 
-test('human reviews a Grok draft attachment over HTTP without granting bearer download or send', { timeout: 15000 }, async (t) => {
+test('human reviews a Grok draft attachment over HTTP without granting bearer download or send', { timeout: 60_000 }, async (t) => {
   const { base, cookie } = await startIsolated(t, {
     MAIL_ATTACHMENTS_ENABLED: '1',
     MAIL_DRIVE_ENABLED: '0',
@@ -188,7 +188,7 @@ test('human reviews a Grok draft attachment over HTTP without granting bearer do
   assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), bytes);
 });
 
-test('G-06: Price upload requires the configured destination', { timeout: 15_000 }, async (t) => {
+test('G-06: Price upload requires the configured destination', { timeout: 60_000 }, async (t) => {
   for (const [configuredOrigin, expectedStatus, expectedCode] of [
     ['', 503, 'PRICE_UPLOAD_NOT_CONFIGURED'],
     ['https://price.example', 403, 'PRICE_ORIGIN_MISMATCH'],

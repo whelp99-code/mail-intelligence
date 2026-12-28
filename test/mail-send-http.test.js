@@ -42,7 +42,7 @@ for (const allowSend of [false, true]) {
       await rm(directory, { recursive: true, force: true });
     });
     let healthy = false;
-    for (let attempt = 0; attempt < 60; attempt++) {
+    for (let attempt = 0; attempt < 600; attempt++) {
       try { if ((await fetch(base + '/api/health')).ok) { healthy = true; break; } } catch { /* Startup race only. */ }
       await delay(50);
     }

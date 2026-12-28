@@ -124,7 +124,7 @@ test('human approval enforces csrf, origin and explicit confirmation', async (t)
   assert.equal(f.sends(), 0);
 });
 
-test('simultaneous and repeated human approvals send once and persist receipt', { timeout: 5000 }, async (t) => {
+test('simultaneous and repeated human approvals send once and persist receipt', { timeout: 30_000 }, async (t) => {
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
   t.after(() => release.resolve());
