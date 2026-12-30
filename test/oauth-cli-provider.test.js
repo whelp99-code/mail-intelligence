@@ -75,7 +75,7 @@ test('OAuth provider executable detection fails closed and exposes safe login in
   assert.doesNotMatch(JSON.stringify(instructions), /token|secret/i);
 });
 
-test('Codex OAuth provider runs in structured mode and returns the final JSON', async (t) => {
+test('Codex OAuth provider disables tools before execution and returns the final JSON', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'mail-intelligence-oauth-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const schemaPath = join(root, 'schema.json');
@@ -83,6 +83,11 @@ test('Codex OAuth provider runs in structured mode and returns the final JSON', 
   const cli = await fakeCli(root, 'codex', `
 import fs from 'node:fs';
 const args = process.argv.slice(2);
+const hasOption = (flag, value) => args.some((arg, i) => arg === flag && args[i + 1] === value);
+if (!hasOption('-c', 'web_search="disabled"')) throw new Error('Web search must be disabled');
+for (const feature of ['apps', 'plugins', 'shell_tool', 'unified_exec', 'image_generation']) {
+  if (!hasOption('--disable', feature)) throw new Error('Missing --disable ' + feature);
+}
 const outputIndex = args.indexOf('--output-last-message');
 let input = '';
 process.stdin.setEncoding('utf8');
