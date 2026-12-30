@@ -127,6 +127,29 @@ process.stdin.on('end', () => {
   );
 });
 
+test('Codex classification switches off every way out before the run', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'mail-intelligence-oauth-test-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const schemaPath = join(root, 'schema.json');
+  await writeFile(schemaPath, '{}');
+  // Like the real CLI, this one uses whatever was not switched off.
+  const cli = await fakeCli(root, 'codex', `
+import fs from 'node:fs';
+const args = process.argv.slice(2);
+const off = args.filter((_, index) => args[index - 1] === '--disable');
+const used = Object.entries({ apps: 'mcp_tool_call', plugins: 'mcp_tool_call', shell_tool: 'command_execution',
+  unified_exec: 'command_execution', image_generation: 'image_generation' }).filter(([feature]) => !off.includes(feature)).map(([, type]) => type);
+if (!args.some((value, index) => args[index - 1] === '-c' && value === 'web_search="disabled"')) used.push('web_search');
+process.stdin.resume();
+process.stdin.on('end', () => {
+  fs.writeFileSync(args[args.indexOf('--output-last-message') + 1], ${JSON.stringify(VALID_ANALYSIS)});
+  for (const type of used) console.log(JSON.stringify({ type: 'item.completed', item: { type } }));
+});
+`);
+  const result = await runOAuthCliProvider('openai-codex-oauth', 'mail prompt', { configuredPath: cli, schemaPath });
+  assert.deepEqual(JSON.parse(result.text), JSON.parse(VALID_ANALYSIS));
+});
+
 test('Grok OAuth status and structured execution work without API keys', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'mail-intelligence-oauth-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));

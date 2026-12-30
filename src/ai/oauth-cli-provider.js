@@ -40,6 +40,12 @@ const MAX_PROCESS_OUTPUT_BYTES = 1024 * 1024;
 const GROK_CLASSIFICATION_REASONING_EFFORT = 'low';
 const GROK_REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
 const CODEX_REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
+// Codex offers web search, the account's connected apps and a shell unless each is switched off. A prompt holds
+// mail text, and the event scan below only sees a call after its query has left.
+const CODEX_NO_TOOLS_ARGS = [
+  '-c', 'web_search="disabled"',
+  ...['apps', 'plugins', 'shell_tool', 'unified_exec', 'image_generation'].flatMap((feature) => ['--disable', feature]),
+];
 const FORBIDDEN_CODEX_ITEM_TYPES = new Set([
   'command_execution',
   'file_change',
@@ -438,6 +444,7 @@ export async function runOAuthCliProvider(provider, prompt, {
         '--skip-git-repo-check',
         '--sandbox',
         'read-only',
+        ...CODEX_NO_TOOLS_ARGS,
         ...(executableModel ? ['--model', executableModel] : []),
         ...codexReasoningArgs(reasoningEffort),
         '--output-schema',
